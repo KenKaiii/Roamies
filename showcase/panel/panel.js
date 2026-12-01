@@ -925,6 +925,12 @@
   // A command shows only after copying it failed, so it can be copied by hand.
   const BIND_ROWS = [['talk', 'Talk to me'], ['summon', 'Show or hide me'], ['ask', 'Ask me'], ['list', 'Your list'], ['panel', 'This panel']];
   // Talking to me, and when the mic opens without a key.
+  // The panel's words for each wake word sensitivity (sidecar/wakename.mjs WAKE_LEVEL_HINT).
+  const WAKE_HINT = {
+    strict: (n) => `Only “Hey ${n}”, said first. Fewest mistakes.`,
+    normal: (n) => `“Hey ${n}”, “Okay ${n}”, and near-misses of the name.`,
+    easy: (n) => `Also just “${n}, …”, sound-alikes, and a few words before it. Wakes by mistake more often.`,
+  };
   function listeningPage() {
     const v = state.voice;
     if (!v) return [group('Listening', 'Voice input isn’t available on this computer.', null)];
@@ -950,7 +956,10 @@
         toggle('Listen after reminders', needs('Mic opens after a reminder, so you can say “snooze 10 minutes”.'), v.snoozeListen, () => act('snoozelisten'), 'snoozelisten'),
         v.wake ? toggle('Wake word', needs(`Say “Hey ${v.wakeName || 'Roamies'}” to talk. Mic stays on.`), v.wakeWord, () => act('wakeword'), 'wakeword') : null,
         v.wake ? el('div', { className: 'setting' }, el('span', {}, 'Wake word name', el('small', { textContent: `Hey ${v.wakeName || 'Roamies'}` })),
-          link('Change', () => act('wakename'), { k: 'wakename', aria: 'Change the wake word name' })) : null))];
+          link('Change', () => act('wakename'), { k: 'wakename', aria: 'Change the wake word name' })) : null,
+        // How easily it wakes: the voice helpers' WakeWord.Level.
+        v.wake && v.wakeWord ? el('div', { className: 'setting' }, el('span', {}, 'Wake word sensitivity', el('small', { textContent: WAKE_HINT[v.wakeLevel || 'normal'](v.wakeName || 'Roamies') }))) : null,
+        v.wake && v.wakeWord ? picks('Wake word sensitivity', [['strict', 'Strict'], ['normal', 'Normal'], ['easy', 'Easy']], v.wakeLevel || 'normal', (x) => act(`wakelevel:${x}`), 'wakelevel') : null))];
   }
   // The keys that work from anywhere. On Wayland no app may hold its own, so it lists the commands to bind instead.
   const SHORTCUT_LABELS = { summon: 'Show or hide me', snap: 'Ask about an area', list: 'Your list' };
@@ -1439,6 +1448,7 @@
       if (id.startsWith('effort_')) { const at = id.indexOf(':'); s.efforts[id.slice(7, at)] = id.slice(at + 1); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (s.voice && ['autolisten', 'listenevery', 'livevoice'].includes(id)) { const k = id === 'autolisten' ? 'autoListen' : id === 'livevoice' ? 'liveVoice' : 'listenEvery'; s.voice[k] = !s.voice[k]; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (s.voice && id.startsWith('speechlang:')) { s.voice.lang = id.slice(11); s.voice.langOnline = ['ar-SA', 'he-IL'].includes(s.voice.lang) ? true : null; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (s.voice && id.startsWith('wakelevel:')) { s.voice.wakeLevel = id.slice(10); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (s.voice && id.startsWith('listensecs:')) { s.voice.listenSecs = Number(id.slice(11)); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       // Removing a row (a skill, connection, job, fact or commitment) comes back as new state, as from the sidecar.
       const gone = [[/^skill:forget:(.+)$/, 'skills', (x, v) => x.slug === v], [/^mcp:remove:(.+)$/, 'connections', (x, v) => x.name === v], [/^job:remove:(.+)$/, 'jobs', (x, v) => x.id === v],
