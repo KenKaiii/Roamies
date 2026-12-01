@@ -41,7 +41,7 @@ import { describeMarks } from './marks.mjs';
 import { faviconFor } from './draw.mjs';
 import { QUESTIONS, openNote, answerTurn, wantsSkip, endsChat, splitTurn, plain, stripNote, tourBeats, goalFrom, showcaseBeats } from './intro.mjs';
 import { SpeechText, CueFilter, VOICE_CUES, LISTEN_SECS, listenWait, listensAfter } from './speech.mjs';
-import { LIVE_IDLE, LIVE_WAIT, liveLine, saysGoodbye, wantsLive } from './live.mjs';
+import { LIVE_IDLE, LIVE_PAUSE, LIVE_WAIT, liveLine, saysGoodbye, saysStop, wantsLive } from './live.mjs';
 import { createSpeaker, voiceProblemText, voiceWhy } from './speaker.mjs';
 import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
 import { handoffNote } from './quote.mjs';
@@ -135,7 +135,7 @@ const DEFAULTS = {
   fallbacks: ['', ''], // backup models, in order, for when the default hits its usage limit (limits.mjs)
   efforts: {}, // how hard each model slot thinks: default, each heavy job, backup1, backup2 ('' = automatic, 'off', or a level)
   notch: 'off', // where I appear: 'off' (beside the cursor, default), 'drop' (the capsule) or 'spread' (a Mac's notch; see notchMode)
-  onboarded: false, onboardStep: 0, filesAsked: false, keys: DEFAULT_KEYS, muteWhileTalking: true, volume: 100, autoListen: false, listenEvery: false, listenSecs: 8, lite: false, wakeWord: false, setupVersion: 0, size: 'default', look: 'classic', introDone: false,
+  onboarded: false, onboardStep: 0, filesAsked: false, keys: DEFAULT_KEYS, muteWhileTalking: true, volume: 100, autoListen: false, liveVoice: true, listenEvery: false, listenSecs: 8, lite: false, wakeWord: false, setupVersion: 0, size: 'default', look: 'classic', introDone: false,
   replies: 'text', // 'voice': spoken (with Fish Audio or Gemini) as well as shown
   keepReplies: false, // replies, and the card, stay on screen until clicked away or Esc (#213)
   speechLang: 'auto', // the language talking is recognised in (macOS): 'auto' follows the Mac's language list, or a locale like 'ar-SA'
@@ -859,7 +859,7 @@ const livePrompt = (context = '') => {
   lastFactIds = facts.map((f) => f.id);
   const open = commitmentsText(), done = doneTodayText(), working = agents.liveText(), scheduled = jobsText(fmtWhen), learned = skillIndex(), linked = mcp.liveText();
   const turn = `Live state (current as of this moment):
-${frontNow ? `${frontNow}\n` : ''}${liveLine(live)}${lookLine(session?.looks, config.look ?? 'classic', nameOfLook, userName)}${inkLine()}${focusLine()}${crewLine()}${linked ? `- Connections (connection_tools shows a server's tools, use_connection calls one):\n${linked}\n` : ''}- Editing files, running commands and controlling other apps: ${config.allowActions ? 'ALLOWED' : `switched OFF (tell the user to turn on "Allow File Edits & Commands" on the General page in ${PANEL} if they want it)`}.${config.allowActions && config.skipAllow ? ' Allow prompts are skipped: confirmations go ahead automatically, so be extra careful.' : ''}
+${frontNow ? `${frontNow}\n` : ''}${liveLine(live, wakeName(config))}${lookLine(session?.looks, config.look ?? 'classic', nameOfLook, userName)}${inkLine()}${focusLine()}${crewLine()}${linked ? `- Connections (connection_tools shows a server's tools, use_connection calls one):\n${linked}\n` : ''}- Editing files, running commands and controlling other apps: ${config.allowActions ? 'ALLOWED' : `switched OFF (tell the user to turn on "Allow File Edits & Commands" on the General page in ${PANEL} if they want it)`}.${config.allowActions && config.skipAllow ? ' Allow prompts are skipped: confirmations go ahead automatically, so be extra careful.' : ''}
 ${VOICE_OK ? `- Voice: ${!config.voice ? 'off' : voiceReady() ? `on; ${HOTKEYS_OK ? `${userName} holds ${talkWords()} to talk` : `${userName} presses the key they bound to ${BIND.talk} to start talking and again to send (a pause sends too)`}${config.autoListen ? (config.listenEvery ? `. Auto-listen is on for every reply: after each spoken reply the mic opens by itself for ${listenSecs()} seconds, so they can just keep talking` : '. Auto-listen is on: when your reply to a spoken question ends with a question, the mic opens by itself for their answer') : ''}${!WAKE_OK ? '. There is no wake word on this computer: to talk they use the talk keys' : ''}${WAKE_OK && config.wakeWord ? `. Wake word is on: ${userName} can also say "Hey ${wakeName(config)}" to start talking hands-free, and what they say right after it is the request (a request that still starts with "Hey ${wakeName(config)}" is them waking you, not calling you by another name: never correct it)${config.wakeName ? ` (they chose "${config.wakeName}" as the wake word; your own name is unchanged)` : ''}` : ''}` : `on, but the speech model isn't downloaded yet (${voiceModel.status === 'downloading' ? 'downloading now' : `the Listening page in ${PANEL}`})`}.` : ''}
 - Shortcuts: ${HOTKEYS_OK ? `${keys().write ? `type a question to you: a quick tap of ${writeWords()} (press both and let go), which opens a text field beside the cursor (Enter sends, Shift+Enter adds a line, Esc or another tap closes it)` : `the tap that opens a text field to type a question is turned off (the Ask button in ${PANEL} still opens it; the Shortcuts page there turns the tap back on)`}; show or hide you ${keyWords(keys().summon)}` : `on this Wayland desktop no app can have global shortcuts, so ${userName} binds keys to these commands in their desktop's keyboard settings: ${BIND.summon} (show or hide you), ${BIND.ask} (ask you), ${BIND.list} (the list), ${BIND.talk} (talk) and ${BIND.panel} (the panel)`}${SNAP_OK ? `; ask about an area ${keyWords(keys().snap)}` : ''}${CIRCLE_OK ? "; while holding the talk keys, moving the cursor round something circles it (no clicking; it snaps shut with a click when the circle closes, and loose lines don't count) and you'll see what they circled" : ''}${HOTKEYS_OK ? `; show the list ${keyWords(keys().list)}` : ''}.${HANDS_OK ? '' : ' Asking about an area, reading app windows, finding things on screen by their words and working other apps need the Roamies app, which isn\'t running here; draw there with x, y from a screenshot.'}`;
   const memory = `${open ? `Open commitments:\n${open}` : 'No open commitments.'}${done ? `\nDone today (ticked off on the list or by you; still shown struck through until midnight):\n${done}` : ''}
@@ -1450,10 +1450,14 @@ const frontWithin = (p) => new Promise((done) => {
 let autoTurn = null;
 // Wake word: the voice helper doesn't listen for "Hey Roamies" while a reply runs, until the overlay says it's been
 // typed out and said (reply_said), so Roamies can't wake itself. Let go after a while in case that never comes.
-let wakeHeld = false, wakeHoldTimer = null;
+let wakeHeld = false, wakeHoldTimer = null, wantHold = false;
+// In a live conversation it isn't held: "Hey Roamies" while it answers or speaks is how they cut in (onVoice), and a
+// reply that says the phrase itself is the price (the model is told not to: live.mjs).
 function holdWake(on) {
   clearTimeout(wakeHoldTimer); wakeHoldTimer = null;
   if (on) wakeHoldTimer = setTimeout(() => holdWake(busy), 3 * 60_000);
+  wantHold = on;
+  on = on && !live.on;
   if (on === wakeHeld) return;
   wakeHeld = on;
   if (WAKE_OK) send({ type: 'wake_hold', on });
@@ -1474,13 +1478,20 @@ function startLive(why) {
   live.timer = setInterval(() => { if (busy || voiceBusy || saidPending) live.last = Date.now(); else if (Date.now() - live.last > LIVE_IDLE) endLive('idle'); }, 5000);
   logLine('live', { start: why });
   ui({ kind: 'live', on: true, spoken: VOICE_ON() });
+  holdWake(wantHold); // the wake word can cut in from now on
+}
+// Opens the mic for their next words, as after a reply (auto_listen).
+function liveListen() {
+  live.waiting = true; live.heard = false;
+  send({ type: 'listen', wait: LIVE_WAIT, pause: LIVE_PAUSE });
 }
 function endLive(why) {
   if (!live.on) return;
   logLine('live', { end: why, turns: live.turns, secs: Math.round((Date.now() - live.startedAt) / 1000) });
   clearInterval(live.timer);
-  Object.assign(live, { on: false, ending: false, waiting: false, timer: null });
+  Object.assign(live, { on: false, ending: false, waiting: false, cut: false, relisten: false, timer: null });
   ui({ kind: 'live', on: false });
+  holdWake(wantHold); // back to not waking itself mid-reply
 }
 // The agents' news waits for a quiet moment (desk.tick): nothing running or queued, not listening, the last reply
 // typed out and said (reply_said, or 90 s), no field open, and none of that changing for 1.5 s.
@@ -1662,7 +1673,9 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     // A reminder nudge, with "Listen after reminders" on: the same hands-free listen, for "snooze 10 minutes".
     const liveNext = live.on && !live.ending && byVoice;
     const listen = !stalled && !controller.signal.aborted && ((byVoice && autoListenOn() && listensAfter(lastReply, config.listenEvery)) || liveNext || (listenAfter && snoozeListenOn())) ? { turn, speech: voice?.id ?? null } : null;
-    if (live.on && byVoice) { live.turns++; if (live.ending) endLive('bye'); else if (stalled || controller.signal.aborted) endLive('stopped'); }
+    // Cut off by the wake word (live.cut): the conversation goes on with what they said next. A reply that finished
+    // has had the "you were cut off" note, so it's cleared. Esc and Stop end it themselves.
+    if (live.on && byVoice) { live.turns++; if (!controller.signal.aborted) live.cut = false; if (live.ending) endLive('bye'); else if (stalled || (controller.signal.aborted && !live.cut)) endLive('stopped'); }
     autoTurn = listen ? turn : null;
     rated = !stalled && !controller.signal.aborted && !!turnWords && learn.ok + learn.bad > 0;
     const rate = rated && learningOn();
@@ -2468,14 +2481,21 @@ function onVoice(m) {
   if (m.type === 'voice_state') { voiceBusy = m.state === 'listening' || m.state === 'processing'; stir(); }
   // Live conversation: a take the wake word started begins one (when it's switched on); a listen after a reply that
   // ends with no words ends it (they went quiet, or pressed Esc).
+  // The wake word while it answers or speaks, in a live conversation: they cut in (the reply stops just below).
+  if (m.type === 'voice_state' && m.state === 'listening' && m.mode === 'wake' && live.on && (busy || saidPending)) { live.cut = true; logLine('live', { cut: true }); }
   if (m.type === 'voice_state' && m.state === 'listening' && m.mode === 'wake') startLive('wake');
-  if (m.type === 'voice_state' && m.state === 'idle' && live.on && live.waiting) setTimeout(() => { if (live.on && live.waiting && !live.heard && !busy) endLive('quiet'); }, 800);
+  const relisten = m.type === 'voice_state' && m.state === 'idle' && live.on && live.relisten;
+  if (relisten) { live.relisten = false; liveListen(); }
+  else if (m.type === 'voice_state' && m.state === 'idle' && live.on && live.waiting) setTimeout(() => { if (live.on && live.waiting && !live.heard && !busy) endLive('quiet'); }, 800);
   if (m.type === 'voice_state' && m.state === 'listening') { interruptQuietly('listening'); speech.stop(); warmUp(); if (VOICE_ON()) speech.prewarm(); } // talking over it stops it
   else if (m.type === 'voice_state' && m.state === 'processing') frontSoon = { at: Date.now(), p: whereNow() };
   else if (m.type === 'voice' && m.text?.trim()) {
     // Key release to the words arriving (mic tail and the recogniser finishing), to see what that step costs.
     if (typeof m.ms === 'number') logLine('voice_final', { ms: m.ms, via: String(m.via ?? ''), chars: m.text.trim().length });
     live.heard = true; live.waiting = false;
+    // "Hey Jarvis, stop" (or "wait", "never mind"): it has already stopped talking; listen again, ask nothing.
+    // The mic opens again once that take is over (the helper ignores a listen mid-take): now, or at its idle.
+    if (live.on && saysStop(m.text)) { logLine('live', { stopWord: true }); if (voiceBusy) live.relisten = true; else liveListen(); return; }
     if (!live.on && wantsLive(m.text)) startLive('asked');
     else if (live.on && saysGoodbye(m.text)) live.ending = true;
     onSpoken(m.text.trim(), m.area);
@@ -3036,7 +3056,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     autoTurn = null;
     logLine('auto_listen', { turn: m.turn, live: live.on });
     if (live.on) { live.waiting = true; live.heard = false; }
-    send({ type: 'listen', wait: live.on ? LIVE_WAIT : autoListenOn() ? listenSecs() : 8 });
+    send({ type: 'listen', wait: live.on ? LIVE_WAIT : autoListenOn() ? listenSecs() : 8, ...(live.on ? { pause: LIVE_PAUSE } : {}) });
   }
   else if (m.type === 'feedback') { if (m.good === true) onFeedback('good', '', 'button'); else wrongButton().catch((e) => console.error('feedback', e)); }
   else if (m.type === 'reply_said') { live.last = Date.now(); if (!busy) { holdWake(false); saidPending = false; clearTimeout(saidCap); stir(); } }
