@@ -59,7 +59,7 @@ send({ t: 'beat' });
 // Old tool results shrink once the run outgrows its budget; the brief and the latest turns stay whole.
 const sizeOf = (c) => (typeof c === 'string' ? c.length : Array.isArray(c) ? c.reduce((n, p) => n + (p?.type === 'image' ? 6000 : String(p?.text ?? p?.content ?? '').length + JSON.stringify(p?.args ?? '').length), 0) : 0);
 const msgSize = (m) => (m.role === 'tool' ? m.content.reduce((n, r) => n + sizeOf(r.content), 0) : sizeOf(m.content));
-export function trimRun(msgs, budgetChars) {
+function trimRun(msgs, budgetChars) {
   if (msgs.reduce((n, m) => n + msgSize(m), 0) <= budgetChars) return msgs;
   const keep = msgs.length - 12;
   const short = (c) => { const t = typeof c === 'string' ? c : (Array.isArray(c) ? c.map((p) => p?.text ?? '').join('') : ''); return t.length > 300 ? `${t.slice(0, 300)}\n…(trimmed to save space; read it again if you need it)` : t; };

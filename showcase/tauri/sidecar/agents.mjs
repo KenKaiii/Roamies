@@ -15,19 +15,19 @@ export const agentsRoot = roamiesRoot;
 export const AGENT_TYPES = ['maker', 'researcher', 'organizer'];
 // What it hands back: files when something was asked to be made, a written answer (to the chat) otherwise.
 export const RETURNS = ['files', 'answer'];
-export const DEFAULT_RETURNS = { maker: 'files', researcher: 'answer', organizer: 'answer' };
+const DEFAULT_RETURNS = { maker: 'files', researcher: 'answer', organizer: 'answer' };
 const returnsOf = (a) => (RETURNS.includes(a?.returns) ? a.returns : DEFAULT_RETURNS[a?.type] ?? 'files');
 // Every type works with files, commands and the web; the screen and the user's lists stay the chat's.
 const WORK_TOOLS = ['read_file', 'list_files', 'search_files', 'write_file', 'run_command', 'web_search', 'web_fetch'];
-export const TYPE_TOOLS = { maker: WORK_TOOLS, researcher: WORK_TOOLS, organizer: WORK_TOOLS };
+const TYPE_TOOLS = { maker: WORK_TOOLS, researcher: WORK_TOOLS, organizer: WORK_TOOLS };
 export const SCREEN_TOOLS = ['take_screenshot', 'list_windows', 'read_window', 'act_in_app', 'draw', 'open', 'see_photo',
   'remember_commitment', 'update_commitment', 'forget_fact', 'plan_steps', 'show_list', 'list_commitments', 'about_roamies'];
 /** The tools an agent of this type gets, from the full set createTools made. */
 export const toolsFor = (type, all) => all.filter((t) => (TYPE_TOOLS[type] ?? []).includes(t.name) && !SCREEN_TOOLS.includes(t.name));
 
 const pad = (n) => String(n).padStart(2, '0');
-export const dayOf = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-export const clockOf = (d = new Date()) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const dayOf = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const clockOf = (d = new Date()) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 
 /** "2026-11-13 Dog brand landing page": a folder name that's safe everywhere, unique among `taken`. */
 export function folderName(title, date = new Date(), taken = []) {
