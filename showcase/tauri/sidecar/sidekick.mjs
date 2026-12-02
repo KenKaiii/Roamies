@@ -50,7 +50,7 @@ import { JOB_KINDS, findModelByName, findModelMention, hybridOn, isChitchat, job
 import { becauseOf, createLimits, firstFree, isQuota, limitFrom, untilWords } from './limits.mjs';
 import { SLOTS, isSetting, resolveEffort } from './effort.mjs';
 import { pickNotch } from './notch.mjs';
-import { DEFAULT_VOICE, FISH_CHOICES, fishVoiceId } from './fish.mjs';
+import { DEFAULT_VOICE, FISH_CHOICES, FISH_LONG_AFTERS, fishVoiceId } from './fish.mjs';
 import { GEMINI_CHOICES, GEMINI_DEFAULT_VOICE, GEMINI_LOOK_VOICES, GEMINI_MODEL, GEMINI_VOICES } from './gemini.mjs';
 import { createSecrets, retryLoad, runInput } from './secrets.mjs';
 import { showTrayIcon } from './wintray.mjs';
@@ -143,6 +143,10 @@ const DEFAULTS = {
   studioSpeak: 'short', // how much VoiceStudio says out loud: 'short', 'medium' or 'full' (it renders slower than real time)
   studioVoices: {}, // look → its VoiceStudio voice (a saved profile id; none: the selected engine's default voice)
   fishModel: FISH_CHOICES[0].id, // Drama 3 (most expressive) or S2.1 Pro (natural pace, cheaper)
+  // Long replies (#222), off unless picked: past fishLongAfter characters (UTF-8 bytes, what Fish bills by), the rest of a
+  // reply goes on in fishLongModel (cheaper than fishModel); fishLongApp: replies the app starts itself (reminders, agent
+  // reports, focus nudges) are in it throughout.
+  fishLongModel: null, fishLongAfter: FISH_LONG_AFTERS[1], fishLongApp: false,
   fishVoices: {}, // look → a Fish Audio voice ID the user pasted in Settings (else the look's own, LOOKS)
   geminiVoices: {}, // look → the Gemini voice it speaks in, where picked in the setup guide or the panel (else GEMINI_LOOK_VOICES)
   geminiModel: GEMINI_MODEL, // Flash Lite (quick, cheaper) or Flash (studio quality)
@@ -278,13 +282,15 @@ async function syncGeminiVoiceKey() {
   if (tts().id === 'gemini') await useTts('gemini');
   else ttsKeys.gemini = (await voiceKey('gemini').catch(() => [null, false]))[1];
 }
+// Fish's long-reply setting for the speaker (#222): null while it's off.
+const fishLong = () => (config.fishLongModel ? { model: config.fishLongModel, after: config.fishLongAfter } : null);
 // Point the speaker at a service, with its voice and model. Its key is set after (a change of service clears it).
 function aimSpeaker(id) {
   speech.setProvider(id);
   speech.setStudioSpeak?.(config.studioSpeak); // how much VoiceStudio says out loud
   if (TTS[id]?.local) speech.setLocalVoice(studioVoice());
   else if (id === 'gemini') { speech.setVoice(geminiVoice()); speech.setModel(config.geminiModel); }
-  else { speech.setVoice(lookVoice()); speech.setModel(config.fishModel); }
+  else { speech.setVoice(lookVoice()); speech.setModel(config.fishModel); speech.setLong(fishLong()); }
 }
 // The same, with its key: the one given, else the saved one.
 async function useTts(id, key) {
@@ -1521,8 +1527,10 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   ui({ kind: 'agent', e: { type: 'start', ...(agentish ? { agentish: true } : {}) } });
   let hatching = agentish;
   const hatchOff = () => { if (hatching) { hatching = false; ui({ kind: 'agents', e: { type: 'hatch_off' } }); } };
-  // Voice: the socket opens now, while the model thinks; sentences are spoken as soon as each is ready.
-  const voice = VOICE_ON() ? speech.start() : (speech.stop(), null);
+  // Voice: the socket opens now, while the model thinks; sentences are spoken as soon as each is ready. A turn the app
+  // starts itself (a reminder, an agent's report, a focus nudge) is in Fish's long-reply model throughout if they chose so (#222).
+  const byApp = !intro && (!!news || String(text).startsWith('(System'));
+  const voice = VOICE_ON() ? speech.start({ long: byApp && !!config.fishLongApp }) : (speech.stop(), null);
   turnVoice = voice;
   if (voice && intro) guideVoices.add(voice.id);
   const spoken = voice && new SpeechText((t) => voice.say(t), speech.localOpts?.());
@@ -2395,7 +2403,7 @@ function panelState() {
     look: config.look ?? 'classic', looks: LOOKS.map(([id, label]) => [id, label]), name: lookName(),
     size: sizeNow(), sizes: SIZES,
     replies: VOICE_ON() ? 'voice' : 'text', keepReplies: !!config.keepReplies, tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'),
-    fishModel: config.fishModel, fishModels: FISH_CHOICES, fishVoice: config.fishVoices?.[config.look] ?? null, fishFree: tts().id === 'fish' && speech.on && speech.model.endsWith('-free'),
+    fishModel: config.fishModel, fishModels: FISH_CHOICES, fishLongModel: config.fishLongModel, fishLongAfter: config.fishLongAfter, fishLongAfters: FISH_LONG_AFTERS, fishLongApp: !!config.fishLongApp, fishVoice: config.fishVoices?.[config.look] ?? null, fishFree: tts().id === 'fish' && speech.on && speech.model.endsWith('-free'),
     geminiVoice: geminiVoice(), geminiVoices: GEMINI_VOICES, geminiShared: ttsKeys.gemini === 'shared',
     geminiModel: config.geminiModel, geminiModels: GEMINI_CHOICES,
     studio: tts().local ? studioState() : null,
@@ -2651,6 +2659,14 @@ async function onMenu(id, via) {
   else if (id.startsWith('fishmodel:') && FISH_CHOICES.some((c) => c.id === id.slice(10))) {
     config.fishModel = id.slice(10); saveConfig(); speech.setModel(config.fishModel); menu();
   }
+  // Long replies (#222): the model for the rest of a long reply (or off), the length, and the app's own replies.
+  else if (id.startsWith('fishlong:')) {
+    config.fishLongModel = FISH_CHOICES.some((c) => c.id === id.slice(9)) ? id.slice(9) : null; saveConfig(); if (tts().id === 'fish') speech.setLong(fishLong()); menu();
+  }
+  else if (id.startsWith('fishlongafter:') && FISH_LONG_AFTERS.includes(Number(id.slice(14)))) {
+    config.fishLongAfter = Number(id.slice(14)); saveConfig(); if (tts().id === 'fish') speech.setLong(fishLong()); menu();
+  }
+  else if (id === 'fishlongapp') { config.fishLongApp = !config.fishLongApp; saveConfig(); menu(); }
   else if (id === 'fishkey') voiceKeyLogin({ provider: 'fish' });
   else if (id === 'fishkey_remove') removeVoiceKey('fish');
   else if (id === 'geminikey') voiceKeyLogin({ provider: 'gemini' });

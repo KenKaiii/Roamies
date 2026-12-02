@@ -8,6 +8,9 @@
 //   audio, it's retried on the next model down from the pick, never a pricier one (Drama 3 → S2.1 Pro → free;
 //   S2.1 Pro → free) with everything said so far, and one that works is kept from then on; if it fails after
 //   audio, the rest stays text only.
+// - Fish Audio long replies (#222, off unless set with setLong): past a number of UTF-8 bytes, the rest of a reply goes
+//   on in a cheaper model, on a socket of its own opened at the switch; it's sent the rest only once the first socket
+//   has sent all its audio, so the two never overlap. A reply started with { long: true } is in that model throughout.
 // - Each reply has its own id, so audio from one that was stopped can never play over the next.
 // - Beats: when something slow starts (a web search, a page, the screen) and the model hasn't said anything,
 //   a short line ("One sec.", "On it." and 32 more, picked at random) plays so it's never silent. They're made once
@@ -89,12 +92,16 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
   const all = { ...PROVIDERS, fish: { ...PROVIDERS.fish, Voice: FishVoiceImpl, account }, ...providers };
   let P = all.fish; // the service in use
   let key = null, voice = P.defaultVoice, pref = P.pick ?? P.models[0], model = pref, seq = 0, current = null, checking = null, downAt = 0;
+  let long = null; // long replies (#222): { model, after } from setLong, or null (off)
   // A stand-in model (not the free tier, which the account check manages) gives way to the pick after a while.
   const backToPick = () => {
     if (model !== pref && model !== P.freeModel && now() - downAt >= BACK_TO_PICK_MS) { model = pref; log('speech_model', { model, why: 'back to the pick' }); }
   };
   // The pick and the cheaper ones after it (models run from priciest to free).
   const chain = () => P.models.slice(Math.max(0, P.models.indexOf(pref)));
+  // Long replies: the setting while its model is cheaper than the one in use (so never on the free tier, and never up
+  // to a pricier model), else null.
+  const longNow = () => (long && P.models.indexOf(long.model) > P.models.indexOf(model) ? long : null);
   let beats = new Map(), recent = [], warming = null; // phrase → [base64 PCM], for the current key, voice and model
   let prewarmed = null; // Fish's socket opened ahead of a reply (prewarm), for the key, voice and model it was opened with
   // A random beat, not one of the last few: one that's already made if there is one, so it plays instantly.
@@ -289,14 +296,19 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
     return w.v;
   }
 
-  /** A new reply's voice, its socket opening now. say(sentence) as they come, then end(). */
-  function start() {
+  /** A new reply's voice, its socket opening now. say(sentence) as they come, then end(). long: a reply that's long by
+   *  its kind (one the app starts itself, when the user chose so) is in the long-reply model from the start. */
+  function start({ long: allLong = false } = {}) {
     if (localOn) return startLocal();
     if (!key) return null;
     stopAll();
     backToPick();
-    const id = `s${++seq}`, said = [];
+    const id = `s${++seq}`, said = [], to = longNow();
     let ended = false, tries = 0, v = null, heard = false, done = false, beat = false, t0 = Date.now();
+    // A leg is the part of a reply on one model: the whole reply, or for a long one its start and then the rest in the
+    // long-reply model. A try that fails before any of its leg's audio is retried on the next model down.
+    let legs = 0, leg = [], legModel = null, legBase = false, legEnded = false, legHeard = false, onModel = null;
+    let bytes = 0, ahead = null; // UTF-8 bytes said so far; the long-reply leg while the first one finishes: { v, held }
     // The face follows the voice: a sentence whose feeling differs from the last one's (speech.mjs cueFeel) is marked
     // with where it starts, in characters spoken so far (cues left out); the overlay times it by the audio played.
     let spoken = 0, feel = null;
@@ -307,7 +319,15 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
     };
     const me = {
       id,
-      say(s) { if (done) return; mark(s); said.push(s); v.say(s); },
+      say(s) {
+        if (done) return;
+        mark(s); said.push(s);
+        const n = Buffer.byteLength(s);
+        if (to && legs === 1 && !ahead && bytes + n > to.after && P.models.indexOf(to.model) > P.models.indexOf(onModel)) toLong();
+        bytes += n;
+        if (ahead) ahead.held.push(s);
+        else { leg.push(s); v.say(s); }
+      },
       /** Something slow is starting: a short beat, unless it's already said something. */
       beat() {
         if (done || beat || said.length || heard) return false;
@@ -320,42 +340,70 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
         else for (const pcm of chunks) emit({ kind: 'speech', id, rate: P.play ?? P.rate, pcm });
         return true;
       },
-      end() { if (done || ended) return; ended = true; v.end(); },
-      abort() { if (done) return; done = true; v?.abort(); if (current === me) current = null; },
+      end() { if (done || ended) return; ended = true; if (!ahead) { legEnded = true; v.end(); } },
+      abort() { if (done) return; done = true; v?.abort(); ahead?.v.abort?.(); if (current === me) current = null; },
     };
     // A reply that played to its end also says how much it said (without the voice cues), so the overlay can learn
     // how fast the voice talks and pace drawings to it.
     const finish = (whole = false) => {
       if (done) return;
       done = true;
+      ahead?.v.abort?.(); ahead = null;
       const chars = whole && heard ? said.join(' ').replace(/\[[^\]]*\]\s*/g, '').length : 0;
       emit({ kind: 'speech', id, end: true, ...(chars ? { chars } : {}) });
       if (current === me) current = null;
     };
-    const connect = (m) => {
-      tries++;
+    // Past the long-reply length: the first leg ends there, and the rest waits on a socket opened now in the long-reply
+    // model until the first leg's audio has all come in. Nothing said yet: the whole reply goes straight to it.
+    const toLong = () => {
+      log('speech_long', { id, model: to.model, bytes });
+      if (!leg.length) { v.abort(); startLeg(to.model); return; }
+      ahead = { v: new P.Voice({ key, voice, model: to.model, onAudio() {}, onEnd() {}, onError() {} }).open(), held: [] };
+      legEnded = true; v.end();
+    };
+    const startLeg = (m, sentences = [], socket = null) => {
+      legs++; leg = sentences; legModel = m; legBase = legs === 1 && m === model; legEnded = false; legHeard = false; tries = 0;
+      connect(m, socket);
+      for (const s of leg) v.say(s);
+    };
+    const nextLeg = () => {
+      const { v: socket, held } = ahead;
+      ahead = null;
+      startLeg(to.model, held, socket);
+      if (ended) { legEnded = true; v.end(); }
+    };
+    const connect = (m, socket = null) => {
+      tries++; onModel = m;
+      const mine = legs, base = legBase, gone = () => done || mine !== legs; // gone: the reply, or this leg, is over
       const cbs = {
         onAudio: (pcm) => {
-          if (done) return;
-          if (!heard) { heard = true; if (m !== model) { model = m; downAt = now(); } log('speech_first_audio', { id, model: m, ms: Date.now() - t0 }); }
+          if (gone()) return;
+          if (!legHeard) {
+            legHeard = true;
+            if (base && m !== model) { model = m; downAt = now(); } // a cheaper model stood in for the reply's own
+            log('speech_first_audio', { id, model: m, ms: Date.now() - t0 });
+          }
+          heard = true;
           emit({ kind: 'speech', id, rate: P.play ?? P.rate, pcm: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength).toString('base64') });
         },
-        onEnd: () => finish(true),
+        // A long reply's first leg has sent all its audio: the rest goes on in the long-reply model.
+        onEnd: () => { if (gone()) return; if (ahead) nextLeg(); else finish(true); },
         onError: async (err) => {
-          if (done) return;
+          if (gone()) return;
           log('speech_error', { id, model: m, heard: err.heard, message: err.message });
-          if (!err.heard && !heard) {
+          if (!err.heard && !legHeard) {
             // Is it the key? Asked whether or not there's another model to try (Gemini has just the one).
             const a = await check();
-            if (done) return;
+            if (gone()) return;
             if (!a.ok && a.reason === 'key') { onProblem('key'); return finish(); }
-            if (tries < chain().length) {
+            // The reply's own leg goes down from the pick, as it always has; the long-reply leg from its model.
+            const c = base ? chain() : P.models.slice(P.models.indexOf(legModel));
+            if (tries < c.length) {
               // Retry: the free tier when there's no credit, else the next model down (the free one again once at the bottom).
-              const c = chain();
               const next = a.ok && P.freeModel && model === P.freeModel ? P.freeModel : c[Math.min(c.indexOf(m) + 1, c.length - 1)];
               connect(next);
-              for (const s of said) v.say(s);
-              if (ended) v.end();
+              for (const s of leg) v.say(s);
+              if (legEnded) v.end();
               return;
             }
             onProblem(err.message);
@@ -363,13 +411,15 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
           finish();
         },
       };
-      // The first try takes the socket opened ahead of the reply, if it's still the one this reply needs.
-      const warm = tries === 1 ? takePrewarm(m) : null;
+      // A leg's first try takes the socket opened ahead for it: for the reply's first leg the one opened while they were
+      // talking, if it's still the one this reply needs; for a long reply's rest the one opened at the switch.
+      const warm = socket ?? (tries === 1 && mine === 1 ? takePrewarm(m) : null);
       if (warm?.rebind(cbs)) v = warm;
       else { warm?.abort?.(); v = new P.Voice({ key, voice, model: m, ...cbs }).open(); }
     };
-    log('speech_start', { id, model });
-    connect(model);
+    const first = allLong && to ? to.model : model;
+    log('speech_start', { id, model: first, ...(to && first !== to.model ? { long: to.model, after: to.after } : {}) });
+    startLeg(first);
     current = me;
     return me;
   }
@@ -384,6 +434,13 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
       if (key) warm();
     },
     get pick() { return pref; },
+    // Long replies (#222): { model, after }: past `after` UTF-8 bytes (what Fish bills by), the rest of a reply goes on in
+    // `model` while that's cheaper than the one in use. null, or a model that isn't one of this service's paid ones: off.
+    setLong(o) {
+      const after = Math.round(Number(o?.after));
+      long = o && P.models.includes(o.model) && o.model !== P.freeModel && after > 0 ? { model: o.model, after } : null;
+    },
+    get long() { return long; },
     // One short line spoken with the key, voice and model now set, its audio thrown away: the account check only says
     // the key is real, not that the service will speak with it (Gemini refuses some regions; free allowances run out).
     // { ok: true } or { ok: false, status, message }.
@@ -395,21 +452,21 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
       });
     },
     setVoice(v) { if ((v || P.defaultVoice) !== voice) beats = new Map(); voice = v || P.defaultVoice; if (key) warm(); },
-    // Fish Audio, Gemini or VoiceStudio. Starts clean: the key, voice and model are the old service's, so set them again after.
+    // Fish Audio, Gemini or VoiceStudio. Starts clean: the key, voice, model and long replies are the old service's, so set them again after.
     setProvider(id) {
       const p = all[id];
       dropPrewarm(); // a socket opened for the old service is never used for the new one
       if (id === 'voicestudio') {
         if (localOn) return;
         if (key) stopAll();
-        localOn = true; key = null; checking = null; warming = null; beats = new Map();
+        localOn = true; key = null; checking = null; warming = null; beats = new Map(); long = null;
         checkLocal();
         return;
       }
       if (!p || (p === P && !localOn)) return;
       stopWarm();
       if (key || localOn) stopAll(); // nothing can be playing without a key or VoiceStudio (and nothing is sent when the app is just starting)
-      localOn = false; P = p; key = null; checking = null; warming = null; beats = new Map();
+      localOn = false; P = p; key = null; checking = null; warming = null; beats = new Map(); long = null;
       voice = p.defaultVoice; pref = p.pick ?? p.models[0]; model = pref;
     },
     get provider() { return localOn ? 'voicestudio' : P.id; },

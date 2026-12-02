@@ -863,6 +863,7 @@
           picks('Voice model', state.fishModels.map((c) => [c.id, c.name]), state.fishModel, (x) => act(`fishmodel:${x}`), 'fishmodel',
             Object.fromEntries(state.fishModels.map((c) => [c.id, `${WHY_LONG[c.id] ?? ''} ${price(c)}`.trim()]))),
           el('p', { className: `why${state.fishFree ? ' late' : ''}`, textContent: state.fishFree ? "No credit left, so it's on Fish's free tier" : WHY[state.fishModel] ?? '' }),
+          fishLongRows(),
           fishVoiceRow(),
         ) : null,
         local ? null : el('div', { className: 'setting' },
@@ -873,6 +874,23 @@
         local ? null : keyForm(tts, T, (key) => send({ type: `panel_${tts}key`, key }))),
       group('On screen', 'How long my replies stay up.', null,
         toggle('Keep replies up', state.keepReplies ? 'They stay until you click them or press Esc.' : 'They go once you’ve had time to read them.', state.keepReplies, () => act('keepreplies'), 'keepreplies')),
+    ];
+  }
+  // Long replies (#222): past a length, the rest of a reply goes on in a cheaper model, and replies I start myself
+  // (reminders, agent reports) can be in it all the way. Offered while there's a model cheaper than the one picked.
+  // Lengths are UTF-8 bytes, which Fish bills by: the same as characters for English.
+  function fishLongRows() {
+    const all = state.fishModels ?? [], at = all.findIndex((c) => c.id === state.fishModel), cheaper = at < 0 ? [] : all.slice(at + 1);
+    if (!cheaper.length || !state.fishLongAfters?.length) return null;
+    const on = cheaper.find((c) => c.id === state.fishLongModel), after = state.fishLongAfter;
+    return [
+      el('p', { className: 'sub', textContent: 'Long replies' }),
+      picks('Long replies', [['off', 'Same model'], ...cheaper.map((c) => [c.id, c.name])], on?.id ?? 'off', (x) => act(`fishlong:${x}`), 'fishlong',
+        { off: `Every reply is in ${all[at].name}.`, ...Object.fromEntries(cheaper.map((c) => [c.id, `A long reply goes on in ${c.name} past the length you pick. ${price(c)}`])) }),
+      on ? el('p', { className: 'sub', textContent: 'Switch after (characters)' }) : null,
+      on ? picks('Switch after (characters)', state.fishLongAfters.map((n) => [String(n), String(n)]), String(after), (x) => act(`fishlongafter:${x}`), 'fishlongafter') : null,
+      on ? el('p', { className: 'why wrap', textContent: `The first ${after} characters of a reply are in ${all[at].name}, the rest in ${on.name}.` }) : null,
+      on ? toggle('Reminders and agent reports', `All in ${on.name}`, state.fishLongApp, () => act('fishlongapp'), 'fishlongapp') : null,
     ];
   }
   // This look's Fish Audio voice (#133): its own, or an ID or link pasted from fish.audio, with Reset to go back.
@@ -1365,6 +1383,8 @@
       name: 'Roamie', look: 'classic', looks: [['classic', 'Roamie'], ['jarvis', 'JARVIS'], ['glayos', 'GlayOS'], ['ultren', 'Ultren'], ['anime', 'Anime Girl'], ['sarah', 'Sarah'], ['adrian', 'Adrian'], ['rita', 'Rita X']],
       size: 'default', sizes: [['default', 'Default'], ['small', 'Small'], ['cursor', 'Cursor']],
       replies: 'voice', fishKey: true, fishModel: 'drama-3', fishFree: false,
+      // ?fishlong: long replies go on in S2.1 Pro (#222).
+      fishLongModel: q.has('fishlong') ? 's2.1-pro' : null, fishLongAfter: 400, fishLongAfters: [200, 400, 800], fishLongApp: false,
       // ?tts=gemini: Gemini as the voice, its key saved.
       tts: new URLSearchParams(location.search).get('tts') === 'gemini' ? 'gemini' : 'fish', geminiKey: new URLSearchParams(location.search).get('tts') === 'gemini', geminiVoice: 'Kore',
       geminiVoices: [['Zephyr', 'Bright'], ['Puck', 'Upbeat'], ['Charon', 'Informative'], ['Kore', 'Firm']].map(([id, style]) => ({ id, style })),
@@ -1434,6 +1454,10 @@
       if (id.startsWith('studiovoice:') && s.studio) { s.studio.voice = id.slice(12) === 'default' ? null : id.slice(12); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id === 'lite') { s.lite = !s.lite; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id === 'keepreplies') { s.keepReplies = !s.keepReplies; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id.startsWith('fishmodel:')) { s.fishModel = id.slice(10); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id.startsWith('fishlong:')) { s.fishLongModel = id.slice(9) === 'off' ? null : id.slice(9); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id.startsWith('fishlongafter:')) { s.fishLongAfter = Number(id.slice(14)); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id === 'fishlongapp') { s.fishLongApp = !s.fishLongApp; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id === 'hybrid') { s.hybrid.on = !s.hybrid.on; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id === 'backups') { s.fallbacks.on = !s.fallbacks.on; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('effort_')) { const at = id.indexOf(':'); s.efforts[id.slice(7, at)] = id.slice(at + 1); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
