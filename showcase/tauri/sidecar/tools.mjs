@@ -270,13 +270,13 @@ export const copyText = (text, askShell) => (LINUX ? askShell({ type: 'clipboard
 /** GG Coder's side search for the sign-in in use, so a search's result pages never fill the main model's context: Claude
  *  Code's WebSearch on a Claude sign-in ({ cc, cwd }), Anthropic's server search on an Anthropic key ({ apiKey, baseUrl }),
  *  else null, and web_search uses its keyless engines (DuckDuckGo, Brave, Bing, Google). */
-export function sideSearchFor(route) {
+function sideSearchFor(route) {
   if (route?.cc?.executable) return (req) => runSideWebSearchViaClaudeCode(req, { executable: route.cc.executable, env: route.cc.env ?? {}, cwd: route.cwd ?? HOME });
   if (route?.apiKey) return (req) => runSideWebSearch(req, { apiKey: route.apiKey, ...(route.baseUrl ? { baseUrl: route.baseUrl } : {}) });
   return null;
 }
 // Every request and redirect hop of web_fetch goes through safety.mjs, by name and by the addresses it resolves to.
-export const guardFetch = async (url) => { const v = await checkFetch(url); return v.level === BLOCK ? `Blocked for safety: ${v.reason}` : null; };
+const guardFetch = async (url) => { const v = await checkFetch(url); return v.level === BLOCK ? `Blocked for safety: ${v.reason}` : null; };
 
 // Tools run in parallel, but the overlay shows one yes/no at a time: a second one replaced the first and answered it
 // no, so the model retried and asked again. Yes/no questions wait their turn; one cancelled while waiting never shows.
