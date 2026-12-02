@@ -25,8 +25,22 @@ thread_local! {
 static VOICE_EXIT: std::sync::Mutex<Option<(Value, u32)>> = std::sync::Mutex::new(None);
 
 pub(crate) fn last_voice_exit() -> Value {
-    VOICE_EXIT.lock().ok().and_then(|e| e.clone()).map(|(how, times)| json!({ "last": how, "times": times })).unwrap_or(Value::Null)
+    VOICE_EXIT.lock().ok().map_or(Value::Null, |e| exit_summary(e.as_ref()))
 }
+
+fn exit_summary(exit: Option<&(Value, u32)>) -> Value {
+    exit.map(|(how, times)| json!({ "last": how, "times": times })).unwrap_or(Value::Null)
+}
+
+/// Keeps the latest way the helper ended and counts every time it has.
+fn note_exit(exit: &mut Option<(Value, u32)>, how: Value) {
+    let times = exit.as_ref().map_or(0, |(_, n)| *n) + 1;
+    *exit = Some((how, times));
+}
+
+#[cfg(test)]
+#[path = "voice_test.rs"]
+mod tests;
 
 pub(crate) fn voice_binary() -> Option<PathBuf> {
     helper_binary("roamies-voice")
@@ -90,8 +104,7 @@ pub(crate) fn start_voice(app: &AppHandle) {
                         let how = exit_info(status);
                         eprintln!("voice helper exited: {how}");
                         if let Ok(mut e) = VOICE_EXIT.lock() {
-                            let times = e.as_ref().map_or(0, |(_, n)| *n) + 1;
-                            *e = Some((how, times));
+                            note_exit(&mut e, how);
                         }
                     }
                 }
@@ -287,35 +300,31 @@ fn handle_voice(app: &AppHandle, msg: Value) {
         to_onboarding(app, &ui);
         return;
     }
+    if matches!(msg.get("type").and_then(Value::as_str), Some("state" | "partial" | "level" | "final")) {
+        to_overlays(app, &ui);
+    }
+    if let Some(m) = for_sidecar(&msg) {
+        to_sidecar(app, &m);
+    }
+}
+
+/// What the sidecar hears about a voice helper message once setup is done (None: it isn't told).
+fn for_sidecar(msg: &Value) -> Option<Value> {
+    let renamed = |t: &str| {
+        let mut m = msg.clone();
+        m["type"] = json!(t);
+        Some(m)
+    };
     match msg.get("type").and_then(Value::as_str) {
-        Some("state") => {
-            to_overlays(app, &ui);
-            // mode: what started a take ("hold", "handsfree", "wake"); the wake word starts a live conversation (live.mjs).
-            to_sidecar(app, &json!({ "type": "voice_state", "state": msg.get("state"), "mode": msg.get("mode") }));
-        }
-        Some("partial") | Some("level") => to_overlays(app, &ui),
-        Some("final") => {
-            to_overlays(app, &ui);
-            // area: the part of the screen marked with the pen while talking (a PNG, its rect and the strokes).
-            to_sidecar(app, &json!({ "type": "voice", "text": msg.get("text"), "area": msg.get("area"), "ms": msg.get("ms"), "via": msg.get("via") }));
-        }
-        Some("error") => {
-            let mut m = msg.clone();
-            m["type"] = json!("voice_error");
-            to_sidecar(app, &m);
-        }
+        // mode: what started a take ("hold", "handsfree", "wake"); the wake word starts a live conversation (live.mjs).
+        Some("state") => Some(json!({ "type": "voice_state", "state": msg.get("state"), "mode": msg.get("mode") })),
+        // area: the part of the screen marked with the pen while talking (a PNG, its rect and the strokes).
+        Some("final") => Some(json!({ "type": "voice", "text": msg.get("text"), "area": msg.get("area"), "ms": msg.get("ms"), "via": msg.get("via") })),
+        Some("error") => renamed("voice_error"),
         // The speech language the helper settled on: its engine, and whether Apple's servers do the recognising.
-        Some("lang") => {
-            let mut m = msg.clone();
-            m["type"] = json!("voice_lang");
-            to_sidecar(app, &m);
-        }
+        Some("lang") => renamed("voice_lang"),
         // The mic list, for the panel's picker.
-        Some("mics") => {
-            let mut m = msg.clone();
-            m["type"] = json!("voice_mics");
-            to_sidecar(app, &m);
-        }
-        _ => {}
+        Some("mics") => renamed("voice_mics"),
+        _ => None,
     }
 }
