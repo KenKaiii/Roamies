@@ -609,6 +609,8 @@ final class Voice {
     private var phase = Phase.idle
     // How long a hands-free take waits for words before giving up (auto-listen's setting; 8 s otherwise).
     private var nothingWait = 8.0
+    // How long a pause ends a take: pauseEnds, or shorter for a live conversation's listen (listenNow).
+    private var pauseEnd = 1.5
     private var chordAt = 0.0, listenAt = 0.0, heardAt = 0.0, voiceAt = 0.0, levelAt = 0.0, releasedAt: Double?
     // When talking ended and what finished the words (the recogniser, its 2.5 s cap): sent with them, for timing.
     private var finishedAt = 0.0, endedVia = ""
@@ -827,7 +829,7 @@ final class Voice {
             if chord && !prevChord && !blocked { phase = .holding; releasedAt = nil; return }
             let quiet = now - max(heardAt, voiceAt)
             // Steady sound in the room (a fan, music) keeps the level up, so words that stopped coming end it too.
-            if !best.isEmpty && (quiet > Self.pauseEnds || now - heardAt > Self.wordsEnd) { end(quiet > Self.pauseEnds ? "pause" : "no new words"); finish() }
+            if !best.isEmpty && (quiet > pauseEnd || now - heardAt > Self.wordsEnd) { end(quiet > pauseEnd ? "pause" : "no new words"); finish() }
             else if best.isEmpty && now - listenAt > nothingWait { end("nothing heard"); cancel() }
             else if now - listenAt > Self.maxSession { end("max length"); finish() }
         case .finishing:
@@ -842,6 +844,7 @@ final class Voice {
     private func arm(_ now: Double) {
         phase = .armed
         nothingWait = 8
+        pauseEnd = Self.pauseEnds
         chordAt = now
         heldAtArm = keysDown()
         if !heldAtArm.isEmpty { log("chord: keys already down don't count toward a shortcut: \(heldAtArm.sorted())") }
@@ -954,11 +957,13 @@ final class Voice {
 
     /// The shell saw ⌃⌥S: that ⌃⌥ was a shortcut, not a request to talk.
     /// Start listening hands-free without a key press (after an area snap). Ends on a pause or a tap.
-    func listenNow(wait: Double? = nil) {
+    /// pause: how long a pause sends what was said (a live conversation asks for less than pauseEnds), 0.8 to 1.5 s.
+    func listenNow(wait: Double? = nil, pause: Double? = nil) {
         if phase == .wake { stopWake() }
         guard phase == .idle else { return }
         arm(uptime())
         nothingWait = min(15, max(3, wait ?? 8))
+        pauseEnd = min(Self.pauseEnds, max(0.8, pause ?? Self.pauseEnds))
         phase = .handsFree
         blocked = true // the snap shortcut's keys may still be held: don't read them as a tap
         showListening("handsfree", uptime())
@@ -1050,6 +1055,7 @@ final class Voice {
         woke = true
         wakeWords = max(0, WakeWord.tokens(text).count - WakeWord.tokens(rest).count)
         phase = .handsFree
+        pauseEnd = Self.pauseEnds
         chordAt = now
         best = rest
         showListening("wake", now)
@@ -1565,7 +1571,7 @@ Thread.detachNewThread {
         guard let data = line.data(using: .utf8), let msg = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { continue }
         switch msg["cmd"] as? String {
         case "cancel": DispatchQueue.main.async { voice.externalCancel() }
-        case "listen": let wait = msg["wait"] as? Double; DispatchQueue.main.async { voice.listenNow(wait: wait) }
+        case "listen": let wait = msg["wait"] as? Double, pause = msg["pause"] as? Double; DispatchQueue.main.async { voice.listenNow(wait: wait, pause: pause) }
         // The sidekick is answering (it appears where the cursor is): the listening pill can go.
         case "handoff": DispatchQueue.main.async { voice.wave.handoff() }
         // The sidekick following the cursor in its cursor form, drawn here (buddy.swift) until the page takes it back.
