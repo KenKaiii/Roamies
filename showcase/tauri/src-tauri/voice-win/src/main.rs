@@ -868,6 +868,12 @@ impl Voice {
                     let ok = self.wake.set_name(msg.get("word").and_then(Value::as_str));
                     log(if !ok { "wake name refused" } else if self.wake.custom().is_some() { "wake name: custom" } else { "wake name: Roamies" });
                 }
+                // How easily the phrase wakes it (wake::Level): "strict", "normal" or "easy".
+                Some("wake_level") => {
+                    let level = wake::Level::parse(msg.get("level").and_then(Value::as_str).unwrap_or(""));
+                    self.wake.set_level(level);
+                    log(&format!("wake sensitivity: {:?}", self.wake.level()));
+                }
                 // Roamies is answering or speaking: don't listen for the phrase (it mustn't wake itself).
                 Some("wake_hold") => self.set_wake_hold(msg.get("on").and_then(Value::as_bool) == Some(true)),
                 Some("chord") => {
