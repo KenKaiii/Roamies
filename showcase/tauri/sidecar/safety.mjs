@@ -13,12 +13,15 @@ export const SAFE = 'safe', ASK = 'ask', BLOCK = 'block';
 const verdict = (level, reason = '') => ({ level, reason });
 
 // Secrets: keys, tokens, passwords, browser cookies and the keychain. Never read, never sent anywhere.
+// Private keys often end in .key, and so do Keynote presentations: that is its own rule, so a real presentation can
+// pass it (and no other) in one plain kind of command (see keynoteArgs).
+const KEY_FILE = /\.key$/i;
 const SECRET = [
   /(^|\/)\.ssh(\/|$)/, /(^|\/)\.gnupg(\/|$)/, /(^|\/)\.aws(\/|$)/, /(^|\/)\.azure(\/|$)/, /(^|\/)\.kube\/config$/,
   /(^|\/)\.docker\/config\.json$/, /(^|\/)\.netrc$/, /(^|\/)\.npmrc$/, /(^|\/)\.pypirc$/, /(^|\/)\.git-credentials$/,
   /(^|\/)\.config\/gh(\/|$)/, /(^|\/)\.config\/gcloud(\/|$)/, /(^|\/)\.gg\/auth\.json$/, /(^|\/)Roamies\/Data\/secrets\.json$/i, /(^|\/)\.tauri(\/|$)/,
   /(^|\/)Library\/Keychains(\/|$)/, /(^|\/)Library\/Cookies(\/|$)/, /\/(Cookies|Login Data|Web Data)(-journal)?$/,
-  /(^|\/)\.env(\.[\w-]+)?$/, /\.(pem|p12|pfx|key|keystore|jks)$/i, /(^|\/)id_(rsa|ed25519|ecdsa|dsa)(\.pub)?$/,
+  /(^|\/)\.env(\.[\w-]+)?$/, /\.(pem|p12|pfx|keystore|jks)$/i, KEY_FILE, /(^|\/)id_(rsa|ed25519|ecdsa|dsa)(\.pub)?$/,
   /(^|\/)\.(bash|zsh|fish)_history$/, /(^|\/)\.zsh_sessions(\/|$)/,
   /(^|\/)AppData\/(Roaming\/Microsoft\/(Credentials|Protect|Crypto)|Local\/Microsoft\/Credentials)(\/|$)/i, /\/(User Data|Profiles)\/.*\/(Cookies|Login Data|logins\.json|key4\.db)$/i,
   // Linux: GNOME's keyring and KDE's wallet, pass, the NSS certificate store and Firefox's saved logins and cookies.
@@ -75,6 +78,41 @@ function realOf(abs, depth = 0) {
 // Windows puts a drive on a /-path (/tmp → D:/tmp) and may change letter case: that's the same path, not a link.
 const samePath = (a, b) => { const k = (p) => (process.platform === 'win32' ? p.replace(/^[a-z]:(?=\/)/i, '').toLowerCase() : p); return k(a) === k(b); };
 const bothOf = (abs) => { const r = realOf(abs); return samePath(r, abs) ? [abs] : [abs, r]; };
+// A Keynote presentation: a zip whose list of files has Keynote's Index/*.iwa in it, or (saved the older way) a folder
+// holding an Index.zip that is such a zip itself, or a non-empty Index/Document.iwa; not links inside it. `inner`: that
+// Index.zip, which may list its .iwa files without Index/. A key never is one: PEM is text, DER and PKCS#12 aren't
+// zips. Reads 4 bytes, the zip's last 64 KB and at most 1 MB of its list. Other apps' data isn't opened to check (macOS
+// privacy prompts), and a file iCloud hasn't downloaded (no blocks on disk yet) isn't fetched just for this.
+function isKeynote(p, inner = false) {
+  let fd;
+  try {
+    if (PRIVATE.some((re) => re.test(p))) return false;
+    const st = fs.statSync(p), has = (n) => { try { const s = fs.lstatSync(path.join(p, n)); return s.isFile() && s.size > 0; } catch { return false; } };
+    const folder = (n) => { try { return fs.lstatSync(path.join(p, n)).isDirectory(); } catch { return false; } };
+    if (st.isDirectory()) return !inner && (has('Index.zip') && isKeynote(path.join(p, 'Index.zip'), true) || folder('Index') && has('Index/Document.iwa'));
+    if (!st.isFile() || (process.platform === 'darwin' && st.blocks === 0)) return false;
+    fd = fs.openSync(p, 'r');
+    const head = Buffer.alloc(4);
+    if (fs.readSync(fd, head, 0, 4, 0) < 4 || head.readUInt32LE(0) !== 0x04034b50) return false;
+    const n = Math.min(st.size, 65_557), tail = Buffer.alloc(n);
+    fs.readSync(fd, tail, 0, n, st.size - n);
+    const end = tail.lastIndexOf(Buffer.from('PK\x05\x06', 'latin1'));
+    if (end < 0 || end + 22 > n) return false;
+    let size = tail.readUInt32LE(end + 12), at = tail.readUInt32LE(end + 16);
+    if ((size === 0xffffffff || at === 0xffffffff) && end >= 20 && tail.readUInt32LE(end - 20) === 0x07064b50) { // zip64: over 4 GB
+      const z = Buffer.alloc(56);
+      if (fs.readSync(fd, z, 0, 56, Number(tail.readBigUInt64LE(end - 12))) < 56 || z.readUInt32LE(0) !== 0x06064b50) return false;
+      size = Number(z.readBigUInt64LE(40)); at = Number(z.readBigUInt64LE(48));
+    }
+    const list = Buffer.alloc(Math.min(size, 1 << 20)), got = list.length ? fs.readSync(fd, list, 0, list.length, at) : 0;
+    for (let i = 0; i + 46 <= got && list.readUInt32LE(i) === 0x02014b50;) {
+      const len = list.readUInt16LE(i + 28);
+      if ((inner ? /^(Index\/)?[^/]+\.iwa$/ : /^Index\/.+\.iwa$/).test(list.toString('latin1', i + 46, i + 46 + len))) return true;
+      i += 46 + len + list.readUInt16LE(i + 30) + list.readUInt16LE(i + 32);
+    }
+    return false;
+  } catch { return false; } finally { if (fd !== undefined) fs.closeSync(fd); }
+}
 
 // Buttons that delete, pay, send or sign out: Sidekick needs the user's yes before clicking one,
 // even if it was asked to "show" it. Kept in sync with RISKY in hands/main.swift.
@@ -164,7 +202,8 @@ export function splitCommand(cmd) {
   return out;
 }
 
-const words = (s) => (s.match(/"(?:\\.|[^"\\])*\\?"|'[^']*'|\S+/g) ?? []).map((w) => w.replace(/^(['"])([\s\S]*)\1$/, '$2'));
+const WORD = /"(?:\\.|[^"\\])*\\?"|'[^']*'|\S+/g;
+const words = (s) => (s.match(WORD) ?? []).map((w) => w.replace(/^(['"])([\s\S]*)\1$/, '$2'));
 // Skip env assignments and wrappers to find the program that really runs. `assigns`: it sets environment variables
 // for it (PAGER=, MANPAGER=, GIT_EXTERNAL_DIFF= and the like can make a read-only program run another one).
 function program(ws) {
@@ -233,6 +272,53 @@ const READ_ONLY_SUB = {
   java: /^(-version|--version)$/, rustc: /^(-V|--version)$/, env: /^$/, printenv: /^$/,
 };
 
+// Keynote presentations (#251). The one kind of line a .key may pass in: ls, mv, cp, ditto, open, stat, file or mdls,
+// then words split by plain spaces, each only letters, digits, marks and . _ / - (a ~/ or a drive like C:/ in front),
+// or that quoted whole ('...' or "...", where a space may be too, and in "..." an apostrophe), then 2>&1 or 2>/dev/null.
+// So no $ ` ( ) { } [ ] * ? ! \ % # = ; & | < > or quotes glued to a word: what is written is what the shell passes,
+// and anything else with a .key in it goes by the rules as before.
+const KEYNOTE_LINE = /^(?:ls|mv|cp|ditto|open|stat|file|mdls)(?: +(?:~\/[\p{L}\p{N}\p{M}_.\/-]*|(?:[A-Za-z]:\/)?[\p{L}\p{N}\p{M}_.\/-]+|'(?:[A-Za-z]:\/)?[\p{L}\p{N}\p{M}_.\/ -]+'|"(?:[A-Za-z]:\/)?[\p{L}\p{N}\p{M}_.\/ '-]+"))*(?: +2>(?:&1|\/dev\/null))*$/u;
+// In a KEYNOTE_LINE, the arguments (by index) that may pass the .key rule: each word naming a .key, written as a full
+// path (from /, an unquoted ~/ or a drive on Windows; no .., no // as a network share starts) that ends in .key, must
+// be a Keynote presentation, as must where it really leads. mv, cp and ditto: every name is a full path, only plain
+// flags, never from a key; a .key last name (written to) only when every name before it is a presentation, and it is
+// one too or a new name. No flag that reads a file as names or data, or writes one (file -f -m -M -C, open --stdin
+// --stdout --stderr, a .key after mdls -plist). If any of that fails, none pass.
+function keynoteArgs(name, args, text, home) {
+  const none = new Set(), raw = (text.match(WORD) ?? []).slice(1);
+  if (raw.length !== args.length) return none;
+  const unq = (w) => w.replace(/^(['"])([\s\S]*)\1$/, '$2');
+  const full = (w) => { const s = unq(w); return !/(^|\/)\.\.(\/|$)/.test(s) && !s.startsWith('//') && (s.startsWith('/') || process.platform === 'win32' && /^[a-z]:\//i.test(s) || s === w && s.startsWith('~/')); };
+  const all = (x) => bothOf(norm(x, home)), keyish = (x) => KEY_FILE.test(x) || all(x).some((n) => KEY_FILE.test(n));
+  const other = (x) => SECRET.some((re) => re !== KEY_FILE && re.test(x)) || all(x).some((n) => SECRET.some((re) => re !== KEY_FILE && (re.test(rel(n, home)) || re.test(n))));
+  const isPres = (x) => !other(x) && all(x).every((n) => isKeynote(n));
+  const fresh = (x) => all(x).every((n) => { try { fs.lstatSync(n); return false; } catch (e) { return e.code === 'ENOENT'; } });
+  const copy = ['mv', 'cp', 'ditto'].includes(name);
+  if (raw.some((w, k) => name === 'file' && /^-(-(files-from|magic-file|compile)$|[^-]*[fmMC])/.test(w) || name === 'open' && /^--std(in|out|err)$/.test(w)
+    || name === 'mdls' && /^--?p/.test(w) && k + 1 < raw.length && keyish(unq(raw[k + 1])))) return none;
+  const files = raw.flatMap((w, i) => (w.startsWith('-') || /^2>/.test(w) ? [] : [[i, unq(w)]]));
+  if (copy && (files.length < 2 || raw.some((w) => (w.startsWith('-') ? !/^-[RrafinpvV]+$/.test(w) : !/^2>/.test(w) && !full(w))))) return none;
+  const ok = new Set(), [last, into] = [files.at(-1), files.length ? norm(files.at(-1)[1], home) : ''];
+  for (const [i, x] of files) {
+    if (!keyish(x)) continue;
+    if (!full(raw[i]) || !KEY_FILE.test(x)) return none;
+    const target = copy && i === last[0];
+    if (target && !files.slice(0, -1).every(([, y]) => KEY_FILE.test(y) && isPres(y))) return none;
+    if (!isPres(x) && !(target && !other(x) && fresh(x))) return none;
+    ok.add(i);
+  }
+  // Moved or copied into a folder, each keeps its name there: never over a key. ditto puts a folder's contents into a
+  // folder that is there already, so which files it overwrites can't be told from the names.
+  const isDir = (n) => { try { return fs.statSync(n).isDirectory(); } catch { return false; } };
+  if (copy && ok.size && isDir(into)) {
+    for (const [, x] of files.slice(0, -1)) {
+      const n = path.join(into, path.basename(norm(x, home)));
+      if (name === 'ditto' && isDir(norm(x, home)) || KEY_FILE.test(n) && !fresh(n) && !isPres(n)) return none;
+    }
+  }
+  return ok;
+}
+
 function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
   const ws = words(text);
   const prog = program(ws), args = prog.args;
@@ -260,7 +346,7 @@ function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
   if (pipeIn && SHELLS.has(name)) return verdict(BLOCK, `piping into \`${name}\` runs code that hasn't been checked (like a downloaded script).`);
   if (SHELLS.has(name) && /(^|\s)-(c|e)\b/.test(joined) && !READ_ONLY_SUB[name]?.test(joined)) {
     const inner = joined.replace(/^.*?-(c|e)\s+/, '');
-    const v = classifyCommand(inner, home, { cwd, own: opts.own });
+    const v = classifyCommand(inner, home, { cwd, own: opts.own, nested: true });
     return v.level === SAFE ? verdict(ASK) : v;
   }
   if (['eval', 'source', '.'].includes(name)) return verdict(ASK);
@@ -283,10 +369,12 @@ function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
   if (name === 'mv' && args.filter((a) => !a.startsWith('-')).some((t) => { const a = norm(t, home); return a === home || a === '/' || path.dirname(a) === '/'; })) return verdict(BLOCK, '`mv` of your whole home folder or a system folder would break the Mac.');
   if (name === 'git' && /\bpush\b.*(\s--force\b|\s-f\b|\s\+)/.test(joined)) return verdict(ASK, 'Force-pushing can erase work on the remote.');
   if (name === 'npm' && /\b(publish|unpublish|deprecate|owner|token|adduser|login)\b/.test(joined)) return verdict(ASK);
+  // A Keynote presentation passes the .key rule only (here and below), where keynoteArgs says so.
+  const keynote = opts.keynote ? keynoteArgs(name, args, text, home) : new Set();
   // Walking the whole home folder (find ~, grep -r ~, du ~) trips macOS privacy prompts for Music, Photos, iCloud and other apps.
   if (['find', 'fd', 'grep', 'egrep', 'rg', 'ag', 'du', 'tree', 'ls'].includes(name)) {
     const recursive = name === 'find' || name === 'fd' || name === 'rg' || name === 'ag' || name === 'tree' || name === 'du' || /(^|\s)-[a-zA-Z]*[rR]/.test(joined);
-    for (const a of pathArgs.filter((x) => !x.startsWith('-'))) {
+    for (const a of pathArgs.filter((x, i) => !x.startsWith('-') && !keynote.has(i))) {
       if (/^\$(HOME|\{HOME\})/.test(a)) { const v = checkRead(a.replace(/^\$\{?HOME\}?/, '~'), home, { recursive }); if (v.level !== SAFE) return verdict(v.level, v.reason); continue; }
       if (!/^[~/.]/.test(a)) continue;
       const v = checkRead(a, home, { recursive });
@@ -296,11 +384,12 @@ function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
   }
   // Any path that looks like a secret, in any command, means no: also where a symlink leads, and every file a
   // wildcard would match (~/.ss*/id_* matches no rule as written, but the shell turns it into ~/.ssh/id_rsa).
-  for (const a of pathArgs) {
+  for (const [i, a] of pathArgs.entries()) {
     if (!/[/~.]/.test(a) || a.startsWith('-') && !a.includes('=')) continue;
     const t = a.includes('=') ? a.split('=').slice(1).join('=') : a;
     if (/^[a-z]+:\/\//i.test(t)) continue;
-    const isSecret = (x) => bothOf(norm(x, home)).some((n) => SECRET.some((re) => re.test(rel(n, home)) || re.test(n))) || SECRET.some((re) => re.test(x));
+    const rules = keynote.has(i) ? SECRET.filter((re) => re !== KEY_FILE) : SECRET;
+    const isSecret = (x) => bothOf(norm(x, home)).some((n) => rules.some((re) => re.test(rel(n, home)) || re.test(n))) || rules.some((re) => re.test(x));
     if (isSecret(t)) return verdict(BLOCK, `${t} holds passwords or keys, so I never touch it.`);
     if (/[*?[]/.test(t)) {
       const hits = globHits(t, home, cwd);
@@ -308,6 +397,8 @@ function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
       if (hits.some(isSecret)) return verdict(BLOCK, `${t} matches files with passwords or keys, so I never touch it.`);
     }
   }
+  // mdls -plist FILE writes that file (-plist - writes to the screen).
+  if (keynote.size && name === 'mdls' && args.some((a, k) => /^--?p/.test(a) && args[k + 1] !== '-')) return verdict(ASK, '`mdls -plist` writes a file.');
   // Making folders is like write_file making a new file: fine where writing is, a yes elsewhere, never where it's blocked.
   if (name === 'mkdir') {
     for (const a of pathArgs.filter((x) => !x.startsWith('-'))) {
@@ -362,8 +453,9 @@ function unrollLoop(s) {
   return pre + vals.map((x) => body.replace(new RegExp(`\\$\\{?${v}\\}?(?!\\w)`, 'g'), x)).join(' && ') + post;
 }
 
-/** `cwd`: the folder the command starts in (default home); `own`: the runner's own folder (see checkWrite). */
-export function classifyCommand(cmd, home, { exists, cwd: start = null, own = null } = {}) {
+/** `cwd`: the folder the command starts in (default home); `own`: the runner's own folder (see checkWrite); `nested`:
+ *  it runs inside another command (bash -c), so it is never the plain line a Keynote presentation passes in. */
+export function classifyCommand(cmd, home, { exists, cwd: start = null, own = null, nested = false } = {}) {
   home = slash(home);
   const s0 = String(cmd ?? '').trim();
   const s = unrollLoop(s0) ?? s0;
@@ -376,11 +468,14 @@ export function classifyCommand(cmd, home, { exists, cwd: start = null, own = nu
   if (/\b(curl|wget|fetch)\b[^|;&]*\|\s*(sudo\s+)?(ba|z|da|k|fi)?sh\b/.test(s) || /\bbase64\s+(-d|--decode|-D)\b[^|]*\|\s*(ba|z)?sh\b/.test(s)) return verdict(BLOCK, 'Downloading a script and running it straight away skips every check.');
   const parts = splitCommand(s);
   if (!parts) return verdict(ASK, "I couldn't read that command clearly.");
+  // On the line as written, less plain spaces, tabs and newlines at its ends: trim() also drops \r, \v, \f and
+  // Unicode spaces, which a shell keeps in the last word, so that word would name a different file.
+  const keynote = !nested && KEYNOTE_LINE.test(String(cmd ?? '').replace(/^[ \t\n]+|[ \t\n]+$/g, ''));
   let level = SAFE, reason = '';
   // The folder each part runs in, so relative paths after a cd are checked where they really point. null: unknown.
   let cwd = start ? norm(start, home) : home;
   for (const p of parts) {
-    let v = checkSimple(p.text, p.pipeIn, home, cwd ?? home, { own });
+    let v = checkSimple(p.text, p.pipeIn, home, cwd ?? home, { own, keynote });
     if (cwd == null && v.level === SAFE) v = verdict(ASK, "I can't tell which folder that runs in.");
     for (const r of redirectTargets(p.text)) {
       const t = /^~/.test(r) || isAbs(slash(r)) ? r : path.join(cwd ?? home, slash(r));
