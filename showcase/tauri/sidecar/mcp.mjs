@@ -2,7 +2,7 @@
 // program on this computer). The list is ~/Roamies/Data/mcp.json in the Claude-compatible { mcpServers } shape; keys
 // and tokens in env or headers, and a pre-registered OAuth client's secret, live in the secret store (secrets.mjs),
 // never in the file. The client is gg's
-// (@kenkaiiii/ggcoder/mcp), which also screens tool descriptions (McpToolGuard) and handles OAuth sign-in.
+// (@kenkaiiii/gg-engine), which also screens tool descriptions (McpToolGuard) and handles OAuth sign-in.
 // Every call still goes through safety.mjs (checkMcpServer to add, checkMcpCall to use) in tools.mjs.
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
@@ -214,7 +214,8 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
 
 // gg's client, loaded only when a connection is first needed.
 async function defaultManager() {
-  const { MCPClientManager } = await import('@kenkaiiii/ggcoder/mcp');
+  // By path, not gg-engine's root, for the same reason as the web tools in tools.mjs (a much smaller bundle).
+  const { MCPClientManager } = await import('@kenkaiiii/gg-engine/internal/core/mcp/index.js');
   return new MCPClientManager();
 }
 
