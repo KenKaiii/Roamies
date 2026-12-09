@@ -366,7 +366,8 @@ const SECRET_TEXT = [
 ];
 
 // Can these parts ({ c } a written letter, { gap, hint } any text) spell `text` where its rule allows, with one of its
-// letters written in the word, or given by a gap whose own text holds it ($(echo .key), ${X:-.k}, X=.k earlier)?
+// letters written in the word, or given by a gap whose own text holds it ($(echo .key), ${X:-.k}, X=.k earlier)? A gap
+// stands for at most 3 letters of it unless its own text holds them (.local/share/kwallet${Z}d is not a match).
 function spells(parts, [text, before, after]) {
   const L = text.length, first = after === '$' ? 'e' : after === '/' ? 'n' : '0';
   const later = (s) => (after === '$' ? ['e'] : after === '/' ? ['n', 'f'] : ['0', '1', '2']).filter((x) => x >= s);
@@ -378,11 +379,11 @@ function spells(parts, [text, before, after]) {
     const gives = (a, b) => (b > a && it.hint.includes(text.slice(a, b)) ? 1 : 0);
     for (const s of st) {
       if (s[0] === 'P') {
-        if (it.gap) { nx.add('P1'); for (let m = 1; m <= L; m++) to(m, gives(0, m)); }
+        if (it.gap) { nx.add('P1'); for (let m = 1; m <= L; m++) { const g = gives(0, m); if (g || m <= 3) to(m, g); } }
         else { nx.add(!before || it.c === '/' || it.c === '=' ? 'P1' : 'P0'); if ((s === 'P1' || !before) && it.c === text[0]) to(1, 1); }
       } else if (s[0] === 'M') {
         const [k, w] = s.slice(1).split(',').map(Number);
-        if (it.gap) for (let m = k; m <= L; m++) to(m, w || gives(k, m));
+        if (it.gap) for (let m = k; m <= L; m++) { const g = gives(k, m); if (g || m - k <= 3) to(m, w || g); }
         else if (it.c === text[k]) to(k + 1, 1);
       } else if (it.gap) for (const x of later(s[2])) nx.add(`D${s[1]}${x}`);
       else { const x = next(s[2], it.c); if (x) nx.add(`D${s[1]}${x}`); }
