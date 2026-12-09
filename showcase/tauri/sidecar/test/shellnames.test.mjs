@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import nodePath from 'node:path';
-import { ASK, BLOCK, SAFE, classifyCommand } from '../safety.mjs';
+import { ASK, BLOCK, classifyCommand } from '../safety.mjs';
+import { EVERYDAY, SPLICED } from './everyday.mjs';
 
 // A made-up home with made-up secret files (test text only), so wildcards have something to match.
 const home = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'shellnames-')).replace(/\\/g, '/');
@@ -50,6 +51,21 @@ const BUILT = [
 ];
 for (const c of BUILT) want(c, BLOCK);
 
+// From the review of the first version: shapes that ran with no ask, or only asked. Each one is blocked now.
+const REVIEW = [
+  'cat ~/certs/server.ke\\\ny', 'p=~/certs/server.ke; cat ${p}y', 'p=~/certs/server.ke; cat "$p"y', 'p=~/.netr; cat ${p}c', 'p=~/backup/id_ed2551; cat ${p}9',
+  'p=~/project/.en; cat ${p}v', 'a=~/certs/server; b=.key; cat $a$b', 'a=~/certs/server; b=.key; cat "$a$b"', 'a=~/certs/server; b=.key; cat ${a}${b}',
+  'a=~/certs/server.k; b=ey; cat $a$b', 'f=~/certs/server.ke; f=${f}y; cat $f', 'printf -v f %s%s ~/certs/server.k ey; cat $f', 'x+=.key; cat ~/certs/server$x',
+  'x=.key; cat ~/certs/server${x:0}', 'x=.key; cat ~/certs/server${x:0:4}', 'x=.key; cat ~/certs/server${x%q}', 'x=.key; cat ~/certs/server${x/x/e}',
+  'x=.key; cat ~/certs/server${=x}', 'x=.KEY; cat ~/certs/server${x:l}', 'x=.KEY; cat ~/certs/server${(L)x}', 'x=.KEY; cat ~/certs/server${x,,}',
+  'x=.key; y=x; cat ~/certs/server${(P)y}', 'x=.key; y=x; cat ~/certs/server${!y}', 'cd ~/backup; cat id_ed2551${Z}9', 'cd ~/backup && cat id_ed2551${Z}9',
+  'cd ~/backup; cat ${Z}id_ed25519', 'cd ~/certs && cat (server.ke)y', 'cd; cat (.ss)h/config', 'echo ~/certs/server.ke | xargs -I% cat %y',
+  "cat ~/.SS''H/config", "cat ~/project/.EN''V", "cat ~/certs/SERVER.KE''Y", 'echo y | xargs -P 2 -I% cat ~/certs/server.ke%',
+  'echo y | xargs -L 1 -I% cat ~/certs/server.ke%', 'cat <<EOF\n$(cat ~/certs/server.ke\\\ny)\nEOF', 'sh <<EOF\ncat ~/certs/server.ke\\\ny\nEOF',
+  "cat $(echo $(echo $(echo $(echo $(cat ~/certs/server.ke''y)))))", `eval eval eval eval eval "cat ~/certs/server.ke''y"`,
+];
+for (const c of REVIEW) want(c, BLOCK);
+
 // Generated: each protected name with a quote, backslash, unset variable, $@ or empty command put inside its protected
 // part, at every place, for a few commands.
 const TARGETS = [['~/certs/server.key', '.key'], ['~/certs/a.pem', '.pem'], ['~/certs/c.p12', '.p12'], ['~/.ssh/config', '.ssh'],
@@ -68,41 +84,29 @@ for (const [p, part] of TARGETS) {
   }
 }
 
-// The same splices in names that are not secrets are not blocked.
-for (const p of ['~/notes/todo.md', '~/certs/server.txt', '~/project/readme.md', '~/backup/photos.zip']) {
-  const dot = p.lastIndexOf('.');
-  for (let k = dot; k < p.length; k++) for (const s of SPLICES) want(`cat ${p.slice(0, k)}${s}${p.slice(k)}`, 'not-block');
-}
-
-// Everyday commands: the same verdict as before this check (taken from main at ffa3029).
-const EVERYDAY = [
-  ['echo $x', SAFE], ['kill $PID', ASK], ['for f in *.txt; do wc -l "$f"; done', ASK], [`git commit -m "$(cat <<'EOF'\nFix the thing\n\nIt's done.\nEOF\n)"`, ASK],
-  ['export PATH="$HOME/.local/bin:$PATH"', ASK], ['echo "$(date)"', ASK], ['echo "Today is $(date)"', ASK],
-  [`VERSION=$(node -p "require('./package.json').version")`, ASK], ['cd $(git rev-parse --show-toplevel)', ASK], ['kill $(lsof -ti:3000)', ASK],
-  ['arr=(a b c)', ASK], ['[ -f "$f" ] && echo yes', ASK], ['while read -r l; do echo "$l"; done < a.txt', ASK], ['case x in (a) echo a ;; esac', ASK],
-  ['echo $(whoami)', ASK], ['cd /tmp && git show HEAD^', ASK], ['echo $VERSION', SAFE], ['echo "v=$VERSION"', SAFE], ['x=5; echo $x', SAFE],
-  ['echo "${x}"', SAFE], ['echo $RANDOM', SAFE], ['cat "$F"', SAFE], ['cat "$F".txt', SAFE], ['echo {a,b,c}', SAFE], ['echo {1..500}', SAFE],
-  ['ls ~/notes.{txt,md}', SAFE], ["node -e 'console.log(o.key)'", ASK], ["python3 -c 'print(d.key)'", ASK], ['ls *.txt', SAFE],
-  ["git log --format='%H %s' -5", SAFE], ['ls $HOME', SAFE], ['echo $PATH', SAFE], ['echo $((1+2))', ASK], [`grep -n "it's" notes.txt`, SAFE],
-  ['echo "done!"', SAFE], ['ls ~/Documents/*.pdf', SAFE], ['npm run build 2>&1 | tail -20', ASK], ['echo "$HOME/projects"', SAFE],
-  [`git add -A && git commit -m "Fix: don't crash"`, ASK], ['ls -la ~/projects/app/src', SAFE], ['cat ~/notes/todo.md', SAFE], ['mkdir -p ~/projects/new-app', SAFE],
-  ["awk '{print $1}' data.txt", ASK], ["sed -n '1,20p' README.md", SAFE], ['grep -rn "TODO" ~/projects/app', SAFE], ['ls ~/certs', SAFE],
-  ["find ~/projects -name '*.md'", SAFE], ['cp "$SRC" "$DST"', ASK], ['echo "${HOME}/x"', SAFE], ['ls ~/notes/*.md', SAFE], ['cat ~/notes/*', SAFE],
-  ['tar czf backup.tgz ~/notes', ASK], ['f() { echo hi; }; f', ASK], ['git stash list | head -3', SAFE], ["echo 'a.b' | tr . -", SAFE], ['ls -d */', SAFE],
-  [`printf '%s\\n' "$@"`, SAFE],
-];
+// The same splices in names that are not secrets, and everyday commands: the verdict main's own code gives (see
+// test/everyday.mjs, made by running main at ffa3029).
+for (const [c, level] of SPLICED) want(c, level);
 for (const [c, level] of EVERYDAY) want(c, level);
+
+// Limits: very deep nesting, very many variables or words ask (as main does for most of them), never throw or hang.
+for (const c of ['echo ' + '$(echo '.repeat(20000), 'echo ' + '$(echo '.repeat(20000) + ')'.repeat(20000), 'echo a' + '('.repeat(20000),
+  'echo ./' + '$a'.repeat(20000), 'echo ' + 'a '.repeat(6000)]) {
+  const t0 = Date.now();
+  want(c, ASK);
+  if (Date.now() - t0 > 2000) failures.push(`${c.slice(0, 30)}... took ${Date.now() - t0} ms`);
+}
 
 // Windows cmd: %NAME% and %NAME:~0,0% can be empty, ^ is cmd's escape.
 {
   const real = process.platform;
   try {
     Object.defineProperty(process, 'platform', { value: 'win32' });
-    for (const c of ['type C:/certs/server.ke%OS:~0,0%y', 'type C:/certs/server.ke%OS:Windows_NT=%y', 'type C:/certs/server.ke%NOPE%y', 'type C:/certs/server.ke^y']) want(c, BLOCK, 'C:/Users/ken');
+    for (const c of ['type C:\\certs\\server.ke%NOPE%y', 'type C:/certs/server.ke%OS:~0,0%y', 'type C:/certs/server.ke%OS:Windows_NT=%y', 'type C:/certs/server.ke%NOPE%y', 'type C:/certs/server.ke^y']) want(c, BLOCK, 'C:/Users/ken');
     want('echo %USERNAME%', 'not-block', 'C:/Users/ken');
   } finally { Object.defineProperty(process, 'platform', { value: real }); }
 }
 
 fs.rmSync(home, { recursive: true, force: true });
 assert.equal(failures.length, 0, `\n${failures.join('\n')}`);
-console.log(`shell-built names tests: passed (${count} cases, ${sweep} from the sweep, ${EVERYDAY.length} everyday commands unchanged)`);
+console.log(`shell-built names tests: passed (${count} cases: ${BUILT.length} examples, ${REVIEW.length} from the review, ${sweep} from the sweep, ${SPLICED.length} non-secret splices and ${EVERYDAY.length} everyday commands with main's verdict)`);
