@@ -143,6 +143,23 @@ for (const [c, pinned] of [...SPLICED, ...EVERYDAY, ...MORE]) {
 }
 fs.rmSync(mainDir, { recursive: true, force: true });
 
+// Short commands that once made a pattern or a regex backtrack without end (the last review: 110 characters, no answer
+// after 20 s): many *, ?, [..], @(..) in ${x#..}, ${x%..}, ${x/../..}, a zsh group with many |, spaces in $(( )). Each
+// must answer in well under a second, with main's verdict.
+const A40 = 'a'.repeat(40), stars = (n, w = '*a') => w.repeat(n) + 'b';
+const FAST = [`x=${A40}; echo \${x/${stars(28)}/}`, `x=${A40}; echo \${x##${stars(28)}}`, `x=${A40}; echo \${x%%${stars(28)}}`,
+  `x=${A40}; echo \${x#${stars(28)}}`, `x=${A40}; echo \${x%${stars(28)}}`, `x=${A40}; echo \${x//${stars(28)}/z}`, `echo \${PATH/${stars(28)}/}`,
+  `echo \${PATH//${stars(40)}/}`, `echo \${PATH##${stars(40)}}`, `x=${A40}; echo \${x/${stars(40, '?*')}/}`, `x=${A40}; echo \${x%%${stars(40, '[a]*')}}`,
+  `x=${A40}; echo \${x/${stars(30, '@(a)*')}/}`, `x=${A40}; echo \${x#${stars(30, '+(a|aa)')}}`, `x=${'a'.repeat(3000)}; echo \${x/${stars(60)}/}`,
+  `x=${'a'.repeat(3000)}; echo \${x%%${stars(60)}}`, `x=${'ab'.repeat(2000)}; echo \${x//${'*'.repeat(200)}/}`, `echo @(a${'|'.repeat(40)}*)`,
+  `echo (a${'|'.repeat(40)}*)`, `cat ~/notes/t(a${'|'.repeat(40)}*)`, `echo $((${' '.repeat(5000)}x))`, `echo $[${' '.repeat(5000)}x]`];
+for (const c of FAST) {
+  const t0 = performance.now();
+  want(c, mainClassify?.(c, home).level ?? 'not-block');
+  const ms = performance.now() - t0;
+  if (ms > 500) failures.push(`${c.slice(0, 40)}... took ${Math.round(ms)} ms`);
+}
+
 // Limits: very deep nesting, very many variables or words ask (as main does for most of them), never throw or hang.
 for (const c of ['echo ' + '$(echo '.repeat(20000), 'echo ' + '$(echo '.repeat(20000) + ')'.repeat(20000), 'echo a' + '('.repeat(20000),
   'echo ./' + '$a'.repeat(20000), 'echo ' + 'a '.repeat(6000)]) {

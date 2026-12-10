@@ -400,10 +400,11 @@ function afterEnd(after, s, c) {
 // Can these parts ({ c } a written letter, { gap, hint }) spell `text` where its rule allows? Every letter of it is
 // written in the word or comes from one gap whose known text holds it ($(echo .key), ${X:-.k}, X=.k earlier); any
 // other gap stands for nothing at that place.
-function spells(parts, [text, before, after]) {
+function spells(parts, [text, before, after], ctx) {
   const L = text.length;
   let st = new Set([before === '//' ? 'P0' : 'P1']);
   for (const it of parts) {
+    tick(ctx);
     const nx = new Set();
     const reach = (k) => { if (k < L) nx.add(`M${k}`); else for (const s of it.gap ? endStates(after) : [firstEnd(after)]) nx.add(`D${s}`); };
     const fromGap = (k) => { for (let m = k + 1; it.hint && m <= L && (it.hint.includes(text.slice(k, m)) || (it.digits && /^\d+$/.test(text.slice(k, m)))); m++) reach(m); };
@@ -521,37 +522,77 @@ function shellSplit(text) {
   return cmds;
 }
 
-// A shell pattern (*, ?, [..]) as a regular expression.
-function patternRe(p) {
-  let out = '';
+// A shell pattern (*, ?, [..], \x) as tokens: '*', or a test for one letter. null for anything else (extglob, code,
+// a pattern past the limit): the edit is then not worked out and only the value and replacement text count.
+function globTokens(p) {
+  if (p.length > 256 || /[()|$`]/.test(p)) return null;
+  const toks = [];
   for (let i = 0; i < p.length; i++) {
     const c = p[i];
-    if (c === '\\') out += (p[++i] ?? '').replace(/[^\w]/g, '\\$&');
-    else if (c === '*') out += '[\\s\\S]*';
-    else if (c === '?') out += '[\\s\\S]';
-    else if (c === '[' && p.indexOf(']', i + 2) > 0) { const e = p.indexOf(']', i + 2); out += `[${p.slice(i + 1, e).replace(/^!/, '^').replace(/\\/g, '\\\\')}]`; i = e; }
-    else out += c.replace(/[^\w]/g, '\\$&');
+    if (c === '\\') { const d = p[++i] ?? ''; toks.push((x) => x === d); }
+    else if (c === '*') { if (toks[toks.length - 1] !== '*') toks.push('*'); }
+    else if (c === '?') toks.push(() => true);
+    else if (c === '[' && p.indexOf(']', i + 2) > 0) {
+      const e = p.indexOf(']', i + 2), body = p.slice(i + 1, e), neg = /^[!^]/.test(body), set = neg ? body.slice(1) : body;
+      toks.push((x) => {
+        let hit = false;
+        for (let k = 0; k < set.length; k++) {
+          if (set[k + 1] === '-' && k + 2 < set.length) { if (x >= set[k] && x <= set[k + 2]) hit = true; k += 2; } else if (set[k] === x) hit = true;
+        }
+        return hit !== neg;
+      });
+      i = e;
+    } else toks.push((x) => x === c);
   }
-  return out;
+  return toks;
 }
-// What ${X/a/b}, ${X//a/b}, ${X/#a/b}, ${X/%a/b}, ${X#a}, ${X##a}, ${X%a} or ${X%%a} makes of a known value, or null.
+// Where the tokens can end a match of s that starts at `from`: one pass over s with every token position at once (no
+// backtracking), so the time is at most s.length x toks.length.
+function globEnds(toks, s, from) {
+  const n = toks.length, ends = [];
+  let on = new Uint8Array(n + 1), nx = new Uint8Array(n + 1);
+  const close = (a) => { for (let t = 0; t < n; t++) if (a[t] && toks[t] === '*') a[t + 1] = 1; };
+  on[0] = 1; close(on);
+  for (let k = from; ; k++) {
+    if (on[n]) ends.push(k);
+    if (k >= s.length) break;
+    nx.fill(0);
+    let any = false;
+    for (let t = 0; t < n; t++) if (on[t]) { if (toks[t] === '*') nx[t] = 1; else if (toks[t](s[k])) nx[t + 1] = 1; else continue; any = true; }
+    if (!any) break;
+    close(nx); [on, nx] = [nx, on];
+  }
+  return ends;
+}
+// What ${X/a/b}, ${X//a/b}, ${X/#a/b}, ${X/%a/b}, ${X#a}, ${X##a}, ${X%a} or ${X%%a} makes of a known value (longest
+// match, as the shell does), or null when that is past the limit (about 2 million steps) or not a plain pattern.
 function editValue(val, op) {
-  const q = (t) => t.replace(/["']/g, '');
+  const q = (t) => t.replace(/["']/g, ''), rev = (x) => [...x].reverse().join(''), n = val.length;
   let m;
-  try {
-    if ((m = /^(\/\/|\/#|\/%|\/)((?:\\.|[^/])*)(?:\/([\s\S]*))?$/.exec(op))) {
-      const r = patternRe(q(m[2])), re = new RegExp(m[1] === '/#' ? `^(?:${r})` : m[1] === '/%' ? `(?:${r})$` : r, m[1] === '//' ? 'g' : '');
-      return val.replace(re, () => q(m[3] ?? ''));
+  if ((m = /^(\/\/|\/#|\/%|\/)((?:\\.|[^/])*)(?:\/([\s\S]*))?$/.exec(op))) {
+    const toks = globTokens(q(m[2])), to = q(m[3] ?? '');
+    if (!toks) return null;
+    if (m[1] === '/#') { const e = globEnds(toks, val, 0).pop(); return e == null ? val : to + val.slice(e); }
+    if (m[1] === '/%') { const e = globEnds([...toks].reverse(), rev(val), 0).pop(); return e == null ? val : val.slice(0, n - e) + to; }
+    if (!toks.length || n * n * toks.length > 4e6) return toks.length ? null : val;
+    let out = '';
+    for (let i = 0; i <= n;) {
+      const e = globEnds(toks, val, i).pop();
+      if (e == null || (e === i && i === n)) { if (i < n) out += val[i]; i++; continue; }
+      out += to;
+      if (m[1] === '/') return out + val.slice(e);
+      if (e === i) { if (i < n) out += val[i]; i++; } else i = e;
     }
-    if ((m = /^(##?|%%?)([\s\S]*)$/.exec(op))) {
-      const re = new RegExp(`^(?:${patternRe(q(m[2]))})$`), long = m[1].length === 2, n = val.length;
-      for (let k = 0; k <= n; k++) {
-        const at = m[1][0] === '#' ? (long ? n - k : k) : long ? k : n - k;
-        if (m[1][0] === '#' ? re.test(val.slice(0, at)) : re.test(val.slice(at))) return m[1][0] === '#' ? val.slice(at) : val.slice(0, at);
-      }
-      return val;
-    }
-  } catch {}
+    return out;
+  }
+  if ((m = /^(##?|%%?)([\s\S]*)$/.exec(op))) {
+    const toks = globTokens(q(m[2])), long = m[1].length === 2;
+    if (!toks) return null;
+    const ends = m[1][0] === '#' ? globEnds(toks, val, 0) : globEnds([...toks].reverse(), rev(val), 0);
+    if (!ends.length) return val;
+    const e = long ? ends[ends.length - 1] : ends[0];
+    return m[1][0] === '#' ? val.slice(e) : val.slice(0, n - e);
+  }
   return null;
 }
 // ${..}: the variable's known values (set earlier in the line, through ${!x} or ${(P)x} too, or always known to the
@@ -568,12 +609,12 @@ function paramHint(inner, ctx) {
 
 // A zsh group in a name, (server.ke)y or (a|b): its alternatives, or null when it is something else (a qualifier at
 // the end of a word, code, a nested group).
-const groupAlts = (inner, endsWord) => (!endsWord && /^[^()<>$`\\'"*?[\]{}#;&\s]+(\|[^()<>$`\\'"*?[\]{}#;&\s]*)*$/.test(inner) ? inner.split('|') : null);
+const groupAlts = (inner, endsWord) => (!endsWord && /^[^()<>$`\\'"*?[\]{}#;&\s|]+(\|[^()<>$`\\'"*?[\]{}#;&\s|]*)*$/.test(inner) ? inner.split('|') : null);
 const asWritten = (s) => s.replace(/[\s\S]/g, '\\$&');
 
 // What $[..] or $((..)) gives when it is only a number, written in a base or not ([##36]26458 is KEY), else ''.
 function arith(x) {
-  const m = /^\s*(?:\[#{1,2}(\d+)(?:_\d*)?\])?\s*(\d+)\s*$/.exec(x), base = m && m[1] ? +m[1] : 10;
+  const m = /^\s*(?:\[#{1,2}(\d+)(?:_\d*)?\]\s*)?(\d+)\s*$/.exec(x), base = m && m[1] ? +m[1] : 10;
   return m && base >= 2 && base <= 36 ? Number(m[2]).toString(base) : DIGITS;
 }
 
@@ -770,7 +811,7 @@ function wordSecret(v, ctx) {
   }
   const have = new Set(written.toLowerCase() + gaps.map((x) => x.hint).join('') + (gaps.some((x) => x.digits) ? '0123456789' : ''));
   const low = v.map((x) => (x.gap ? x : { c: x.c.toLowerCase() })), where = `${written} ${ctx.cwd ?? ''}`.toLowerCase();
-  return SECRET_TEXT.some(([t, b, a, o = {}]) => (!o.need || o.need.test(where)) && [...t.toLowerCase()].every((ch) => have.has(ch)) && spells(o.cs ? v : low, [t, b, a]));
+  return SECRET_TEXT.some(([t, b, a, o = {}]) => (!o.need || o.need.test(where)) && [...t.toLowerCase()].every((ch) => have.has(ch)) && spells(o.cs ? v : low, [t, b, a], ctx));
 }
 
 // xargs -I R and find -exec put a name where R or {} is written: that place is a gap (what echo piped in, if known).
@@ -883,7 +924,7 @@ export function classifyCommand(cmd, home, { exists, cwd: start = null, own = nu
     const plain = s0.replace(/\\\n/g, '').replace(/["'\\]/g, '').toLowerCase(), sets = new Map(), last = new Map(), vals = new Map();
     // Text set earlier in the line (X=.k, X+=y, printf -v X %s%s a b), with $X in it replaced by what X was set to.
     const valueOf = (v) => v.replace(/["'\\]/g, '').replace(/\$\{?([A-Za-z_]\w*)\}?/g, (_, n) => last.get(n) ?? '').toLowerCase();
-    const set = (n, v) => { last.set(n, v); sets.set(n, `${sets.get(n) ?? ''} ${v}`); vals.set(n, [...(vals.get(n) ?? []), v]); };
+    const set = (n, v) => { last.set(n, v); sets.set(n, `${sets.get(n) ?? ''} ${v}`); const l = vals.get(n) ?? vals.set(n, []).get(n); l.push(v); if (l.length > 64) l.shift(); };
     for (const m of s0.matchAll(/(?:^|[\s;&|(])([A-Za-z_]\w*)(\+?)=\(([^)]*)\)/g)) set(m[1], valueOf(m[3]));
     for (const m of s0.matchAll(/(?:^|[\s;&|(])([A-Za-z_]\w*)(\+?)=("[^"]*"|'[^']*'|[^\s;&|)]*)/g)) set(m[1], (m[2] ? last.get(m[1]) ?? '' : '') + valueOf(m[3]));
     // printf -v X FORMAT ARGS: the format filled with its arguments (%s, %b and the rest), its own letters kept.
