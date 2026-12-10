@@ -66,6 +66,34 @@ const REVIEW = [
 ];
 for (const c of REVIEW) want(c, BLOCK);
 
+// From the final review: each ran or asked before this round, and is blocked now.
+const FINAL = [
+  // A wildcard with an empty variable in the same word.
+  'cat ~/.ss${Z}h/c*', 'cat ~/.ss${Z}h/confi?', 'cat ~/.s[s]${Z}h/config', 'cat ~/certs/server.ke${Z}y*', 'cat ~/certs/server.ke${Z}[y]',
+  'cat ~/certs/server.k${Z}e?', 'cat ~/certs/s${Z}*', 'cat ~/certs/"$Z"*', 'cat ~/certs/*${Z}', 'cat ~/certs/${Z}*', 'cat ~/project/.e${Z}nv*',
+  'cat ~/backup/id_ed2551${Z}9*',
+  // Values the shell always knows, and arithmetic that is not a bare number.
+  'cat ~/.ss${SHELL: -1}/config', 'cat ~/.${SHELL##*/}_history', 'cat ~/.${0}_history', 'cat ~/.${ZSH_NAME}_history', 'cat ~/.${OSTYPE:1:1}ws/credentials',
+  'cat ~/certs/c.p1$SHLVL', 'cat ~/certs/c.p$[10+2]', 'cat ~/certs/c.p1$((1+1))', 'cat ~/backup/id_ed2551$((4+5))',
+  // Replacement and trimming of a known value.
+  'x=.kxy; cat ~/certs/server${x/x/e}', 'x=.kqey; cat ~/certs/server${x/q}', 'x=.kqey; cat ~/certs/server${x//q/}', 'x=Q.key; cat ~/certs/server${x#Q}',
+  'x=.keyQ; cat ~/certs/server${x%Q}', 'x=.keyQQ; cat ~/certs/server${x%%Q*}', 'x=QQ.key; cat ~/certs/server${x##*Q}', 'x=.kXy; cat ~/certs/server${x/#.kX/.ke}',
+  // printf -v with any format.
+  'printf -v f "%s.%s" ~/certs/server key; cat $f', 'printf -v f %s.k%s ~/certs/server ey; cat $f', "printf -v f '%sy' ~/certs/server.ke; cat $f",
+  "printf -v f %b '~/certs/server.k\\x65y'; cat $f", 'printf -v f "%s\\x2ekey" ~/certs/server; cat $f',
+  // cd with options or a wrapper, and $PWD.
+  "cd -- ~/certs; cat s''*", "cd -P ~/certs && cat s''*", "builtin cd ~/certs; cat s''*", "command cd ~/certs && cat s''*", "cd ~/certs; cat $PWD/s''*",
+  'cd ~/certs; cat "${PWD}"/server.ke${Z}y',
+  // [[:class:]], extglob, arrays, here-documents fed to a shell after env or VAR=, busybox and ash, pipes through filters.
+  "cat ~/certs/[[:alpha:]]erver.ke''y", "cat ~/certs/server.[[:alpha:]]e''y", 'cat ~/.ss@(h)/config', 'cat ~/.ss+(h)/config', 'cat ~/.ss!(x)/config',
+  'a=(.k ey); cat ~/certs/server${a[1]}${a[2]}', "env sh <<'EOF'\ncat ~/certs/server.ke''y\nEOF", "X=1 bash <<'EOF'\ncat ~/certs/server.ke''y\nEOF",
+  "busybox sh -c 'cat ~/certs/server.ke\"\"y'", "ash -c 'cat ~/certs/server.ke\"\"y'", 'echo y | tr -d x | xargs -I% cat ~/certs/server.ke%',
+  'seq 2 2 | xargs -I% cat ~/certs/c.p1%', 'echo yek. | rev | xargs -I% cat ~/certs/server%', 'a[1<<2]=5; cat ~/certs/server.ke""y',
+  // Browser files: as main's rules have them, in a browser folder or written as Cookies after a /.
+  "cat ~/Library/Application\\ Support/Google/Chrome/Default/Coo''kies", "cat ~/.mozilla/firefox/x.default/key4.d''b",
+];
+for (const c of FINAL) want(c, BLOCK);
+
 // Generated: each protected name with a quote, backslash, unset variable, $@ or empty command put inside its protected
 // part, at every place, for a few commands.
 const TARGETS = [['~/certs/server.key', '.key'], ['~/certs/a.pem', '.pem'], ['~/certs/c.p12', '.p12'], ['~/.ssh/config', '.ssh'],
@@ -112,4 +140,4 @@ for (const c of ['cat ~/.ssh/config ' + '$(echo '.repeat(17) + 'x' + ')'.repeat(
 
 fs.rmSync(home, { recursive: true, force: true });
 assert.equal(failures.length, 0, `\n${failures.join('\n')}`);
-console.log(`shell-built names tests: passed (${count} cases: ${BUILT.length} examples, ${REVIEW.length} from the review, ${sweep} from the sweep, ${SPLICED.length} non-secret splices and ${EVERYDAY.length} everyday commands with main's verdict)`);
+console.log(`shell-built names tests: passed (${count} cases: ${BUILT.length} examples, ${REVIEW.length} from the review, ${FINAL.length} from the final review, ${sweep} from the sweep, ${SPLICED.length} non-secret splices and ${EVERYDAY.length} everyday commands with main's verdict)`);
