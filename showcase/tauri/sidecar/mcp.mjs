@@ -169,7 +169,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   function status() {
     return Object.entries(read().mcpServers).map(([name, e]) => {
       const l = live.get(name), on = e.enabled !== false;
-      const state = !on ? 'off' : !l ? (started ? 'connecting' : 'idle') : l.ok ? 'connected' : l.needsKey ? 'needs-key' : l.requiresAuth ? 'needs-login' : 'error';
+      const state = !on ? 'off' : !l ? (started ? 'connecting' : 'idle') : l.ok && !l.requiresAuth ? 'connected' : l.needsKey ? 'needs-key' : l.requiresAuth ? 'needs-login' : 'error';
       return { name, remote: !!e.url, where: whereOf(e), enabled: on, state, toolCount: l?.ok ? l.tools.length : 0, error: l && !l.ok ? l.error : null };
     });
   }
@@ -199,6 +199,13 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     return t;
   }
 
+  /** A tool call was refused for want of a sign-in. Some servers (Gmail's) let anyone connect and list tools and only
+   *  refuse the calls, so this is how the panel learns to offer Sign in. Its tools stay listed; signing in reconnects. */
+  function needsLogin(server) {
+    const l = live.get(server);
+    if (l) l.requiresAuth = true;
+  }
+
   /** Servers in GG Coder's or Claude Desktop's list: { from: [{ name, where }] } for the files that exist. */
   function importable() {
     const out = {};
@@ -209,7 +216,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     return out;
   }
 
-  return { ready, probe, add, remove, setEnabled, login, status, liveText, tools, tool, importable, has: (name) => !!read().mcpServers[name], dispose: async () => { await mgr?.dispose?.().catch(() => {}); } };
+  return { ready, probe, add, remove, setEnabled, login, needsLogin, status, liveText, tools, tool, importable, has: (name) => !!read().mcpServers[name], dispose: async () => { await mgr?.dispose?.().catch(() => {}); } };
 }
 
 // gg's client, loaded only when a connection is first needed.
@@ -223,6 +230,8 @@ async function defaultManager() {
 // A fixed set (never one tool per server), so the tool list, and with it the prompt cache and the Claude Code
 // bridge, stays the same whatever is connected. ask: the input bubble (the chat input); keys typed there go
 // straight to the secret store and never into the conversation.
+// How a refused sign-in reads in a tool error, from gg or the server (HTTP 401, the SDK's Unauthorized, Google's text).
+const UNAUTHORIZED = /unauthori[sz]ed|\b401\b|missing required authentication|invalid[_ ]token|requires login/i;
 const clipText = (s, n) => (s.length > n ? `${s.slice(0, n)}…` : s);
 export function createMcpTools({ mcp, ask, isYes, allowActions = () => true, skipAllow = () => false, trusted = () => false, openUrl = () => {}, userName = 'the user', keyStore = 'secret store', checkCall }) {
   const confirm = async (question, ctx, always = false) => {
@@ -287,7 +296,9 @@ export function createMcpTools({ mcp, ask, isYes, allowActions = () => true, ski
         const p = await mcp.probe({ name, command, args, url, env: secretEnv, headers: secretHeaders, oauth });
         if (!p.ok && !p.requiresAuth) throw new Error(`Couldn't connect to ${name}: ${p.error ?? 'no answer'}. Nothing was saved. Check the server's docs (the command, the address, which keys it needs) and try again, or tell ${userName} what went wrong.`);
         let r = await mcp.add({ name, command, args, url, secretEnv, secretHeaders, oauth });
-        if (r?.requiresAuth) {
+        // With an OAuth client, sign in even when connecting worked: some servers (Gmail's) let anyone connect and list
+        // tools and only refuse the calls.
+        if (r?.requiresAuth || (oauth && r?.ok)) {
           r = await mcp.login(name, (u) => openUrl(u)).catch((e) => { throw new Error(`${name} is saved, but its sign-in didn't finish (${e.message}). ${userName} can sign in on the Abilities page's Connections tab.`); });
         }
         if (!r?.ok) throw new Error(`${name} is saved but not working yet: ${r?.error ?? 'unknown'}.`);
@@ -329,7 +340,13 @@ export function createMcpTools({ mcp, ask, isYes, allowActions = () => true, ski
         if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason}`);
         // Always allow covers a connection's ordinary tools; the ones that delete, send or pay (v.always) still ask.
         if (v.level !== 'safe' && !(trusted(server) && !v.always) && !(await confirm(`${server}: ${tool} ${clipText(JSON.stringify(parsed), 160)}`, ctx, v.always))) throw new Error(`${userName} said no, so ${tool} wasn't run.`);
-        return t.execute(parsed, ctx);
+        try {
+          return await t.execute(parsed, ctx);
+        } catch (e) {
+          if (!UNAUTHORIZED.test(String(e?.message ?? e))) throw e;
+          mcp.needsLogin?.(server);
+          throw new Error(`${server} isn't signed in, so ${tool} was refused. ${userName} can sign in on the Abilities page's Connections tab (Sign in).`);
+        }
       },
     },
   ];

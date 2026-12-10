@@ -19,6 +19,8 @@ const fake = {
     return cfgs.map((c) => {
       calls.push(['connect', c.name, c.env ?? null, c.headers ?? null, c.oauth ?? null]);
       if (c.name.startsWith('linear') && !signedIn) return { name: c.name, ok: false, toolCount: 0, tools: [], error: 'Requires login.', requiresAuth: true };
+      // Like Gmail's server: connects and lists tools for anyone, refuses the calls until signed in.
+      if (c.name.startsWith('open') && !signedIn) return { name: c.name, ok: true, toolCount: 1, tools: [{ ...tool(c.name, 'read_mail', { readOnlyHint: true }), execute: async () => { throw new Error('MCP tool error: Error POSTing to endpoint: {"error":{"code":-32001,"message":"Unauthorized"}}'); } }] };
       if (c.name === 'broken') return { name: c.name, ok: false, toolCount: 0, tools: [], error: 'spawn ENOENT' };
       const tools = c.name === 'notes' ? [tool('notes', 'search_notes', { readOnlyHint: true }), tool('notes', 'delete_note', { destructiveHint: true })] : [tool(c.name, 'ping')];
       return { name: c.name, ok: true, toolCount: tools.length, tools };
@@ -245,6 +247,27 @@ console.log('mcp ok');
     asked.length = 0;
     await assert.rejects(T.add_connection.execute({ name: 'loc2', command: 'npx', args: ['x'], oauth_client: true }), /only for a remote server/);
     assert.equal(asked.length, 0);
+  }
+
+  // A server that lets anyone connect (Gmail's): with an OAuth client, sign-in still opens straight after adding.
+  {
+    signedIn = false; opened.length = 0; asked.length = 0;
+    answers = ['yes', 'GOCSPX-open-secret'];
+    const res = await T.add_connection.execute({ name: 'open-mail', url: 'https://gmailmcp.googleapis.com/mcp/v1', oauth_client_id: 'cid-open', oauth_client_secret: true, oauth_scopes: ['s1'] });
+    assert.match(res, /^Connected open-mail/);
+    assert.equal(opened.length, 1, 'sign-in opened even though connecting worked');
+  }
+  // Signed out again (say the token lapsed): a refused call says so, and the panel offers Sign in.
+  {
+    signedIn = false;
+    await m.setEnabled('open-mail', true);
+    assert.equal(m.status().find((s) => s.name === 'open-mail').state, 'connected', 'looks connected: the server let us in');
+    await assert.rejects(T.use_connection.execute({ server: 'open-mail', tool: 'read_mail', args: '{}' }), /open-mail isn't signed in[^]*Connections tab \(Sign in\)/);
+    assert.equal(m.status().find((s) => s.name === 'open-mail').state, 'needs-login', 'now offers Sign in');
+    assert.match(m.liveText(), /open-mail: needs sign-in/);
+    assert.ok((await m.tools('open-mail')).length, 'its tools stay listed');
+    await m.login('open-mail', () => {});
+    assert.equal(m.status().find((s) => s.name === 'open-mail').state, 'connected', 'signing in clears it');
   }
 
   // Import: lists first, then copies one, its header kept as a secret.
