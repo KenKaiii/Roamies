@@ -1,11 +1,14 @@
 // Secret names the shell builds (quotes, unset variables, braces, globs, comments): blocked for every kind of secret
 // file, while everyday commands keep the verdict they had before. Run: node test/shellnames.test.mjs
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import nodePath from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ASK, BLOCK, classifyCommand } from '../safety.mjs';
 import { EVERYDAY, SPLICED } from './everyday.mjs';
+import { MORE } from './everyday-more.mjs';
 
 // A made-up home with made-up secret files (test text only), so wildcards have something to match.
 const home = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'shellnames-')).replace(/\\/g, '/');
@@ -112,10 +115,33 @@ for (const [p, part] of TARGETS) {
   }
 }
 
-// The same splices in names that are not secrets, and everyday commands: the verdict main's own code gives (see
-// test/everyday.mjs, made by running main at ffa3029).
-for (const [c, level] of SPLICED) want(c, level);
-for (const [c, level] of EVERYDAY) want(c, level);
+// The same splices in names that are not secrets, and everyday commands: the verdict main's own code gives. When git
+// can show main (the commit this branch starts from), its safety.mjs is copied to a temp folder and run here, and the
+// pinned verdicts in everyday.mjs and everyday-more.mjs must still match it; without main's history (a shallow CI
+// checkout) the pinned verdicts are used.
+const sidecar = nodePath.dirname(nodePath.dirname(fileURLToPath(import.meta.url)));
+const mainDir = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'main-safety-'));
+let mainClassify = null, mainAt = '';
+for (const ref of ['upstream/main', 'origin/main', 'main']) {
+  try {
+    const git = (...a) => execFileSync('git', a, { cwd: sidecar, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    const base = git('merge-base', 'HEAD', ref), file = nodePath.join(mainDir, `safety-${base.slice(0, 7)}.mjs`);
+    fs.writeFileSync(file, git('show', `${base}:${git('rev-parse', '--show-prefix')}safety.mjs`) + '\n');
+    mainClassify = (await import(pathToFileURL(file))).classifyCommand;
+    mainAt = base.slice(0, 7);
+    break;
+  } catch {}
+}
+// Stricter than main on purpose: a variable next to .env written in the word (main already blocks echo "$a.key").
+const STRICTER = new Set(['echo "$a.env"', 'echo ".env.$NAME"', 'export ENV_FILE=".env.$STAGE"', 'cat .env.$NAME', 'cat ".env.$NAME"']);
+let same = 0, stale = 0;
+for (const [c, pinned] of [...SPLICED, ...EVERYDAY, ...MORE]) {
+  const live = mainClassify?.(c, home).level;
+  if (live && live !== pinned) { stale++; failures.push(`${JSON.stringify(c)}: pinned ${pinned}, main's code says ${live} (regenerate the pinned verdicts)`); }
+  if (STRICTER.has(c)) want(c, BLOCK);
+  else { want(c, live ?? pinned); same++; }
+}
+fs.rmSync(mainDir, { recursive: true, force: true });
 
 // Limits: very deep nesting, very many variables or words ask (as main does for most of them), never throw or hang.
 for (const c of ['echo ' + '$(echo '.repeat(20000), 'echo ' + '$(echo '.repeat(20000) + ')'.repeat(20000), 'echo a' + '('.repeat(20000),
@@ -140,4 +166,4 @@ for (const c of ['cat ~/.ssh/config ' + '$(echo '.repeat(17) + 'x' + ')'.repeat(
 
 fs.rmSync(home, { recursive: true, force: true });
 assert.equal(failures.length, 0, `\n${failures.join('\n')}`);
-console.log(`shell-built names tests: passed (${count} cases: ${BUILT.length} examples, ${REVIEW.length} from the review, ${FINAL.length} from the final review, ${sweep} from the sweep, ${SPLICED.length} non-secret splices and ${EVERYDAY.length} everyday commands with main's verdict)`);
+console.log(`shell-built names tests: passed (${count} cases: ${BUILT.length} examples, ${REVIEW.length} from the review, ${FINAL.length} from the final review, ${sweep} from the sweep; ${same} non-secret splices and everyday commands (${SPLICED.length} + ${EVERYDAY.length} + ${MORE.length}) with main's verdict from ${mainClassify ? `main's own code at ${mainAt}` : 'pinned verdicts'}, ${STRICTER.size} stricter on purpose)`);
