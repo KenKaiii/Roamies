@@ -379,10 +379,11 @@ const DIGITS = '\u0002';
 // Values the shell always knows, used as hints: from the environment, and what $0, $SHELL and the like hold in sh,
 // bash and zsh. A hint only adds letters a gap may give; the gap can still stand for nothing.
 const ENV_HINT = new Set(['SHELL', 'USER', 'LOGNAME', 'OSTYPE', 'TERM', 'HOSTTYPE', 'MACHTYPE', 'LANG', 'TERM_PROGRAM', 'TMPDIR', 'HOSTNAME', 'HOST', 'PATH']);
-const SHELL_KNOWN = { SHELL: ['/bin/sh', '/bin/bash', '/bin/zsh'], 0: ['sh', 'bash', 'zsh', '-sh', '-bash', '-zsh'], ZSH_NAME: ['zsh', 'sh'], BASH: ['/bin/bash'],
+const SHELL_KNOWN = { '-': ['hB', 'himBH', 'hBc', '569JNRXZghiklms'], VENDOR: ['apple', 'pc', 'unknown'], CPUTYPE: ['arm64', 'x86_64', 'aarch64'], SHELL: ['/bin/sh', '/bin/bash', '/bin/zsh'], 0: ['sh', 'bash', 'zsh', '-sh', '-bash', '-zsh'], ZSH_NAME: ['zsh', 'sh'], BASH: ['/bin/bash'],
   OSTYPE: ['darwin', 'linux-gnu', 'linux', 'msys', 'cygwin'], HOSTTYPE: ['x86_64', 'arm64', 'aarch64'] };
 const DIGIT_VARS = new Set(['SHLVL', 'RANDOM', 'SRANDOM', 'LINENO', 'SECONDS', 'EPOCHSECONDS', 'UID', 'EUID', 'GID', 'PPID', 'BASHPID', 'HISTCMD', 'COLUMNS', 'LINES', 'OPTIND', '$', '?', '#', '!']);
-const valuesOf = (n, ctx) => [...(ctx.vals?.get(n) ?? []), ...(ENV_HINT.has(n) && process.env[n] ? [process.env[n]] : []), ...(SHELL_KNOWN[n] ?? []), ...(DIGIT_VARS.has(n) ? [DIGITS] : [])];
+const fromLine = (n, ctx) => !!ctx.vals?.get(n)?.length || (n === '_' && !!ctx.under);
+const valuesOf = (n, ctx) => [...(ctx.vals?.get(n) ?? []), ...(n === '_' && ctx.under ? [ctx.under] : []), ...(ENV_HINT.has(n) && process.env[n] ? [process.env[n]] : []), ...(SHELL_KNOWN[n] ?? []), ...(DIGIT_VARS.has(n) ? [DIGITS] : [])];
 class TooBig extends Error {}
 const tick = (ctx) => { if (Date.now() > ctx.until) throw new TooBig('time'); };
 
@@ -400,29 +401,32 @@ function afterEnd(after, s, c) {
 // Can these parts ({ c } a written letter, { gap, hint }) spell `text` where its rule allows? Every letter of it is
 // written in the word or comes from one gap whose known text holds it ($(echo .key), ${X:-.k}, X=.k earlier); any
 // other gap stands for nothing at that place.
-function spells(parts, [text, before, after], ctx) {
+function spells(parts, [text, before, after], ctx, needW = false) {
   const L = text.length;
   let st = new Set([before === '//' ? 'P0' : 'P1']);
   for (const it of parts) {
     tick(ctx);
     const nx = new Set();
-    const reach = (k) => { if (k < L) nx.add(`M${k}`); else for (const s of it.gap ? endStates(after) : [firstEnd(after)]) nx.add(`D${s}`); };
-    const fromGap = (k) => { for (let m = k + 1; it.hint && m <= L && (it.hint.includes(text.slice(k, m)) || (it.digits && /^\d+$/.test(text.slice(k, m)))); m++) reach(m); };
-    for (const s of st) {
+    for (const s0 of st) {
+      // A state ending in w: a written letter is part of the name matched so far.
+      const w = s0.endsWith('w') ? 'w' : '', s = w ? s0.slice(0, -1) : s0;
+      const reach = (k, ww) => { if (k < L) nx.add(`M${k}${ww}`); else for (const x of it.gap ? endStates(after) : [firstEnd(after)]) nx.add(`D${x}${ww}`); };
+      // A gap gives text its hint holds, or one digit when it can be any number ($$, $RANDOM, $((n+1))).
+      const fromGap = (k) => { for (let m = k + 1; it.hint && m <= L && (it.hint.includes(text.slice(k, m)) || (it.digits && m === k + 1 && /\d/.test(text[k]))); m++) reach(m, w); };
       if (s[0] === 'P') {
         if (it.gap) { nx.add(/[/=]/.test(it.hint) ? 'P1' : s); fromGap(0); }
-        else { nx.add(!before || it.c === '/' || (it.c === '=' && before !== '//') ? 'P1' : 'P0'); if ((s === 'P1' || !before) && it.c === text[0]) reach(1); }
+        else { nx.add(!before || it.c === '/' || (it.c === '=' && before !== '//') ? 'P1' : 'P0'); if ((s === 'P1' || !before) && it.c === text[0]) reach(1, 'w'); }
       } else if (s[0] === 'M') {
-        const k = +s.slice(1);
-        if (it.gap) { nx.add(s); fromGap(k); }
-        else if (it.c === text[k]) reach(k + 1);
-      } else if (it.gap) { for (const x of endStates(after)) if (x >= s[1]) nx.add(`D${x}`); }
-      else { const x = afterEnd(after, s[1], it.c); if (x) nx.add(`D${x}`); }
+        const k = parseInt(s.slice(1), 10);
+        if (it.gap) { nx.add(s0); fromGap(k); }
+        else if (it.c === text[k]) reach(k + 1, 'w');
+      } else if (it.gap) { for (const x of endStates(after)) if (x >= s[1]) nx.add(`D${x}${w}`); }
+      else { const x = afterEnd(after, s[1], it.c); if (x) nx.add(`D${x}${w}`); }
     }
     if (!nx.size) return false;
     st = nx;
   }
-  return [...st].some((s) => s[0] === 'D' && (after !== 'env' || s[1] !== '1'));
+  return [...st].some((s) => s[0] === 'D' && (after !== 'env' || s[1] !== '1') && (!needW || s.endsWith('w')));
 }
 
 // The index of what closes the quote, $(, ${, $[, $'', (, { or ` at s[i] (quotes and nesting inside count), or -1.
@@ -598,13 +602,18 @@ function editValue(val, op) {
 // ${..}: the variable's known values (set earlier in the line, through ${!x} or ${(P)x} too, or always known to the
 // shell), what a replacement or trim makes of them, and any default text.
 function paramHint(inner, ctx) {
-  const m = /^(?:\([^)]*\))?([=~^!#+]*)([A-Za-z_]\w*|[0-9@*#?$!_-])?([\s\S]*)$/.exec(inner);
-  if (!m) return inner;
-  const vals = m[2] ? valuesOf(m[2], ctx) : [];
-  const via = m[1].includes('!') || /^\([^)]*P/.test(inner) ? vals.flatMap((v) => v.trim().split(/\s+/)).flatMap((x) => valuesOf(x, ctx)) : [];
-  const edits = vals.map((v) => editValue(v, m[3].toLowerCase())).filter((x) => x != null);
-  const word = /^(?:\[[^\]]*\])?(?::?[-=+?]|::=)([\s\S]*)$/.exec(m[3])?.[1] ?? '';
-  return `${vals.join(' ')} ${via.join(' ')} ${edits.join(' ')} ${word.replace(/["'\\]/g, '')}`.trim();
+  const m = /^(\([^)]*\))?([=~^!#+]*)([A-Za-z_]\w*|[0-9@*#?$!_-])?([\s\S]*)$/.exec(inner);
+  if (!m) return { hint: inner, env: false };
+  if (m[2] === '#' && m[3] && !m[4]) return { hint: DIGITS, env: true };
+  const vals = m[3] ? valuesOf(m[3], ctx) : [];
+  const via = m[2].includes('!') || /^\([^)]*P/.test(inner) ? vals.flatMap((v) => v.trim().split(/\s+/)).flatMap((x) => valuesOf(x, ctx)) : [];
+  const edits = vals.map((v) => editValue(v, m[4].toLowerCase())).filter((x) => x != null);
+  const word = /^(?:\[[^\]]*\])?(?::?[-=+?]|::=)([\s\S]*)$/.exec(m[4])?.[1] ?? '';
+  // Text written in it: a replacement (zsh gives it for an unset X too: ${X/#/y}) and flags (${(j:y:)a}, ${(l:1::y:)X}).
+  const to = /^(?:\/\/|\/#|\/%|\/)(?:\\.|[^/])*\/([\s\S]*)$/.exec(m[4])?.[1] ?? '', flags = (m[1] ?? '').slice(1, -1);
+  const own = `${word} ${to} ${flags}`.replace(/["'\\]/g, '').trim();
+  const env = !own && !(m[3] && fromLine(m[3], ctx)) && !via.length;
+  return { hint: `${vals.join(' ')} ${via.join(' ')} ${edits.join(' ')} ${own}`.trim(), env };
 }
 
 // A zsh group in a name, (server.ke)y or (a|b): its alternatives, or null when it is something else (a qualifier at
@@ -613,9 +622,15 @@ const groupAlts = (inner, endsWord) => (!endsWord && /^[^()<>$`\\'"*?[\]{}#;&\s|
 const asWritten = (s) => s.replace(/[\s\S]/g, '\\$&');
 
 // What $[..] or $((..)) gives when it is only a number, written in a base or not ([##36]26458 is KEY), else ''.
-function arith(x) {
+function arith(x, ctx) {
   const m = /^\s*(?:\[#{1,2}(\d+)(?:_\d*)?\]\s*)?(\d+)\s*$/.exec(x), base = m && m[1] ? +m[1] : 10;
-  return m && base >= 2 && base <= 36 ? Number(m[2]).toString(base) : DIGITS;
+  if (m && base >= 2 && base <= 36) return Number(m[2]).toString(base);
+  // Plain numbers (hex too) and variables set to one number earlier in the line: x=1; $((x+11)), $((++i)), $((0xC)).
+  const num = (n) => { const v = ctx?.vals?.get(n.toLowerCase()) ?? ctx?.vals?.get(n); return v?.length === 1 && /^\s*\d+\s*$/.test(v[0]) ? v[0].trim() : null; };
+  const e = x.length > 80 ? x : x.replace(/(\+\+|--)\s*([A-Za-z_]\w*)/g, (a, op, n) => (num(n) != null ? `(${num(n)}${op[0]}1)` : a))
+    .replace(/([A-Za-z_]\w*)\s*(\+\+|--)/g, (a, n) => num(n) ?? a).replace(/\$?\{?([A-Za-z_]\w*)\}?/g, (a, n) => num(n) ?? a);
+  if (e.length <= 80 && /^(?:\s|\d|0x[0-9a-f]+|[-+*/%()])+$/i.test(e)) { try { const n = Function(`"use strict"; return (${e});`)(); if (Number.isSafeInteger(n) && n >= 0) return String(n); } catch {} }
+  return DIGITS;
 }
 
 const WIN_VAR = /^%[A-Za-z_][\w()]*(?::[^%]*)?%/;
@@ -627,9 +642,9 @@ function pieces(raw, ctx) {
   const win = process.platform === 'win32', nested = [];
   let vars = [[]], built = false, fresh = true, text = '';
   const push = (it) => { for (const v of vars) { v.push(it); if (v.length > CAP.parts) throw new TooBig('parts'); } fresh = false; };
-  const gap = (hint = '', glob = null, src = '') => {
+  const gap = (hint = '', glob = null, src = '', env = false) => {
     if (!glob || glob === '**' || glob === 'qual') built = true;
-    push({ gap: true, hint: String(hint).toLowerCase(), glob, digits: String(hint).includes(DIGITS) }); text += src;
+    push({ gap: true, hint: String(hint).toLowerCase(), glob, digits: String(hint).includes(DIGITS), env }); text += src;
   };
   const lit = (s) => { for (const c of s) if (c === '\u0001') gap(ctx.pipe ?? '', null, '{}'); else { push({ c }); text += c; } };
   const homeAt = (j) => { if (!ctx.home || !fresh) return false; while (raw[j] === '"' || raw[j] === "'") j++; return j >= raw.length || raw[j] === '/'; };
@@ -647,20 +662,21 @@ function pieces(raw, ctx) {
     const n = raw[j + 1];
     if (n === '(' || n === '{' || n === '[') {
       const e = closeOf(raw, j), end = e < 0 ? raw.length : e, inner = raw.slice(j + 2, end), src = raw.slice(j, end + 1);
-      if (n === '(') { nested.push(inner); gap(`${inner} ${/^\([\s\S]*\)$/.test(inner) ? arith(inner.slice(1, -1)) : ''}`, null, src); }
-      else if (n === '[') gap(`${inner} ${arith(inner)}`, null, src);
+      if (n === '(') { nested.push(inner); gap(`${inner} ${/^\([\s\S]*\)$/.test(inner) ? arith(inner.slice(1, -1), ctx) : ''}`, null, src); }
+      else if (n === '[') gap(`${inner} ${arith(inner, ctx)}`, null, src);
       else if (inner === 'HOME' && homeAt(end + 1)) lit(ctx.home);
       else if (inner === 'PWD' && pwdAt(end + 1)) lit(ctx.cwd);
-      else { if (/\$\(|`/.test(inner)) nested.push(inner); gap(paramHint(inner, ctx), null, src); }
+      else { if (/\$\(|`/.test(inner)) nested.push(inner); const h = paramHint(inner, ctx); gap(h.hint, null, src, h.env); }
       return end + 1;
     }
-    const m = /^\$([~=^+#]*)([A-Za-z_]\w*|[0-9@*#?$!_-])/.exec(raw.slice(j));
+    const m = /^\$([~=^+#]*)([A-Za-z_]\w*|[0-9@*#?$!_-])((?::[aAcehlpPqQrtux])*)/.exec(raw.slice(j));
     if (!m) { lit('$'); return j + 1; }
     if (m[2] === 'HOME' && !m[1] && homeAt(j + m[0].length)) lit(ctx.home);
     else if (m[2] === 'PWD' && !m[1] && pwdAt(j + m[0].length)) lit(ctx.cwd);
     // zsh's $~X reads an unknown X as a wildcard: decided by what is on disk.
     else if (m[1].includes('~') && !ctx.sets.has(m[2])) { built = true; gap('', '*', m[0]); }
-    else gap(valuesOf(m[2], ctx).join(' '), null, m[0]);
+    else if (m[1].includes('#') && m[2] !== '#') gap(DIGITS, null, m[0], true);
+    else gap(valuesOf(m[2], ctx).join(' '), null, m[0], !fromLine(m[2], ctx));
     return j + m[0].length;
   };
   // $'..': escapes as the shell reads them. A NUL ends the name there (zsh) or ends the $'..' (bash): both are kept.
@@ -811,7 +827,12 @@ function wordSecret(v, ctx) {
   }
   const have = new Set(written.toLowerCase() + gaps.map((x) => x.hint).join('') + (gaps.some((x) => x.digits) ? '0123456789' : ''));
   const low = v.map((x) => (x.gap ? x : { c: x.c.toLowerCase() })), where = `${written} ${ctx.cwd ?? ''}`.toLowerCase();
-  return SECRET_TEXT.some(([t, b, a, o = {}]) => (!o.need || o.need.test(where)) && [...t.toLowerCase()].every((ch) => have.has(ch)) && spells(o.cs ? v : low, [t, b, a], ctx));
+  // What only the environment gives ($PATH, $USER, $$, $SHELL...) counts only with a written letter of the name in the
+  // same match (c.p1$SHLVL, .ss${SHELL: -1}), never on its own ($PATH$PATH, app.p$$).
+  const env = gaps.some((x) => x.env), noEnv = (w) => w.map((x) => (x.env ? { ...x, hint: '', digits: false } : x));
+  const [v0, low0] = env ? [noEnv(v), noEnv(low)] : [v, low];
+  return SECRET_TEXT.some(([t, b, a, o = {}]) => (!o.need || o.need.test(where)) && [...t.toLowerCase()].every((ch) => have.has(ch))
+    && (spells(o.cs ? v0 : low0, [t, b, a], ctx) || (env && spells(o.cs ? v : low, [t, b, a], ctx, true))));
 }
 
 // xargs -I R and find -exec put a name where R or {} is written: that place is a gap (what echo piped in, if known).
@@ -843,11 +864,11 @@ const FILTERS = new Set(['tr', 'sed', 'rev', 'sort', 'uniq', 'head', 'tail', 'cu
 function builtSecret(text, ctx, depth = 0) {
   if (depth > CAP.depth) throw new TooBig('depth');
   const cmds = shellSplit(text);
-  let cwd = ctx.cwd, pipe = '';
+  let cwd = ctx.cwd, pipe = '', under = ctx.under ?? '';
   for (const ws of cmds.map(placeholders)) {
     ctx.words.n += ws.length;
     if (ctx.words.n > CAP.words) throw new TooBig('words');
-    const c = { ...ctx, cwd, pipe }, ps = ws.map((w) => pieces(w, c));
+    const c = { ...ctx, cwd, pipe, under }, ps = ws.map((w) => pieces(w, c));
     for (let k = 0; k < ps.length; k++) {
       for (const n of ps[k].nested) { const r = builtSecret(n, c, depth + 1); if (r) return r; }
       if ((ps[k].built || depth) && ps[k].vars.some((v) => wordSecret(v, c))) return ws[k];
@@ -860,8 +881,9 @@ function builtSecret(text, ctx, depth = 0) {
     const code = name === 'eval' ? t.slice(i + 1).join(' ') : SHELL_NAMES.test(name) && flag > 0 ? t[flag + 1] : null;
     if (code) { const r = builtSecret(code, c, depth + 1); if (r) return r; }
     const said = t.slice(i + 1).join(' ').toLowerCase();
-    pipe = name === 'echo' || name === 'printf' ? said : name === 'seq' || name === 'jot' ? DIGITS
-      : FILTERS.has(name) && pipe ? `${pipe} ${said}${name === 'rev' ? ` ${[...pipe].reverse().join('')}` : ''}` : '';
+    pipe = name === 'seq' || name === 'jot' ? DIGITS
+      : FILTERS.has(name) && pipe ? `${pipe} ${said}${name === 'rev' ? ` ${[...pipe].reverse().join('')}` : ''}` : said;
+    under = t.length ? t[t.length - 1].toLowerCase() : under;
     let at = 0;
     while (t[at] === 'builtin' || t[at] === 'command') at++;
     if (t[at] === 'cd') {
@@ -875,6 +897,8 @@ function builtSecret(text, ctx, depth = 0) {
   return '';
 }
 
+// \x41, \101, \n and the like, as $'..' and printf read them.
+const unescapeC = (s) => s.replace(/\\(x[0-9a-fA-F]{1,2}|[0-7]{1,4}|.)/g, (_, e) => (e[0] === 'x' ? String.fromCharCode(parseInt(e.slice(1), 16)) : /^[0-7]/.test(e) ? String.fromCharCode(parseInt(e, 8) & 255) : { n: '\n', t: '\t' }[e] ?? e));
 // What printf writes for a format and its arguments: escapes read, %s and %b (and any other %) filled in turn, the
 // format used again while arguments are left.
 function printfOut(fmt, args) {
@@ -923,7 +947,7 @@ export function classifyCommand(cmd, home, { exists, cwd: start = null, own = nu
   if (!notShell) {
     const plain = s0.replace(/\\\n/g, '').replace(/["'\\]/g, '').toLowerCase(), sets = new Map(), last = new Map(), vals = new Map();
     // Text set earlier in the line (X=.k, X+=y, printf -v X %s%s a b), with $X in it replaced by what X was set to.
-    const valueOf = (v) => v.replace(/["'\\]/g, '').replace(/\$\{?([A-Za-z_]\w*)\}?/g, (_, n) => last.get(n) ?? '').toLowerCase();
+    const valueOf = (v) => v.replace(/\$'((?:\\.|[^'\\])*)'/g, (_, b) => unescapeC(b)).replace(/["'\\]/g, '').replace(/\$\{?([A-Za-z_]\w*)\}?/g, (_, n) => last.get(n) ?? '').toLowerCase();
     const set = (n, v) => { last.set(n, v); sets.set(n, `${sets.get(n) ?? ''} ${v}`); const l = vals.get(n) ?? vals.set(n, []).get(n); l.push(v); if (l.length > 64) l.shift(); };
     for (const m of s0.matchAll(/(?:^|[\s;&|(])([A-Za-z_]\w*)(\+?)=\(([^)]*)\)/g)) set(m[1], valueOf(m[3]));
     for (const m of s0.matchAll(/(?:^|[\s;&|(])([A-Za-z_]\w*)(\+?)=("[^"]*"|'[^']*'|[^\s;&|)]*)/g)) set(m[1], (m[2] ? last.get(m[1]) ?? '' : '') + valueOf(m[3]));

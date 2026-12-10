@@ -97,6 +97,17 @@ const FINAL = [
 ];
 for (const c of FINAL) want(c, BLOCK);
 
+// From the last review: built names that ran with no ask (as on main), blocked now. $'..' values, $_, a length, any
+// command feeding xargs -I, zsh's ${X/#y} on an unset X, (flags) text, :t and :l, $- and VENDOR, arithmetic with values.
+const LAST = [
+  "x=$'y'; cat ~/certs/server.ke$x", "x=$'\\171'; cat ~/certs/server.ke$x", 'true y; cat ~/certs/server.ke$_', 'x=ab; cat ~/certs/c.p1${#x}',
+  'x=ab; cat ~/certs/c.p1$#x', 'date +y | xargs -I% cat ~/certs/server.ke%', 'basename /a/y | xargs -I% cat ~/certs/server.ke%',
+  'cat ~/certs/server.ke${Z/#/y}', 'cat ~/certs/server.ke${Z/%/y}', 'cat ~/certs/server${Z/#/.key}', 'x=/a/y; cat ~/certs/server.ke$x:t',
+  'x=Y; cat ~/certs/server.ke$x:l', 'cat ~/certs/server.ke${(l:1::y:)Z}', 'cat ~/certs/server.ke${(r:1::y:)Z}', 'cat ~/.${VENDOR:0:1}ws/credentials',
+  'cat ~/.${CPUTYPE:0:1}ws/credentials', 'cat ~/.ss${-:0:1}/config', 'x=1; cat ~/certs/c.p$((x+11))', 'i=11; cat ~/certs/c.p$((++i))', 'cat ~/certs/c.p$((0xC))',
+];
+for (const c of LAST) want(c, BLOCK);
+
 // Generated: each protected name with a quote, backslash, unset variable, $@ or empty command put inside its protected
 // part, at every place, for a few commands.
 const TARGETS = [['~/certs/server.key', '.key'], ['~/certs/a.pem', '.pem'], ['~/certs/c.p12', '.p12'], ['~/.ssh/config', '.ssh'],
@@ -115,27 +126,47 @@ for (const [p, part] of TARGETS) {
   }
 }
 
-// The same splices in names that are not secrets, and everyday commands: the verdict main's own code gives. When git
-// can show main (the commit this branch starts from), its safety.mjs is copied to a temp folder and run here, and the
-// pinned verdicts in everyday.mjs and everyday-more.mjs must still match it; without main's history (a shallow CI
-// checkout) the pinned verdicts are used.
+// The same splices in names that are not secrets, and everyday commands: the verdict main's own code gives. Main's
+// safety.mjs is taken from git at MAIN_AT, the commit this branch starts from (never whatever main a clone has), copied
+// to a temp folder and run here; the pinned verdicts in everyday.mjs, everyday-more.mjs and HINTS must still match it.
+// Without that commit (a shallow CI checkout) the live comparison is skipped and says so, with the pinned verdicts used.
+const MAIN_AT = 'ffa30295c9a17c10664f7e8316e473468bf4e0a4';
 const sidecar = nodePath.dirname(nodePath.dirname(fileURLToPath(import.meta.url)));
 const mainDir = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'main-safety-'));
-let mainClassify = null, mainAt = '';
-for (const ref of ['upstream/main', 'origin/main', 'main']) {
-  try {
-    const git = (...a) => execFileSync('git', a, { cwd: sidecar, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-    const base = git('merge-base', 'HEAD', ref), file = nodePath.join(mainDir, `safety-${base.slice(0, 7)}.mjs`);
-    fs.writeFileSync(file, git('show', `${base}:${git('rev-parse', '--show-prefix')}safety.mjs`) + '\n');
-    mainClassify = (await import(pathToFileURL(file))).classifyCommand;
-    mainAt = base.slice(0, 7);
-    break;
-  } catch {}
-}
+let mainClassify = null, mainWhy = '';
+try {
+  const git = (...a) => execFileSync('git', a, { cwd: sidecar, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const file = nodePath.join(mainDir, 'safety-main.mjs');
+  fs.writeFileSync(file, git('show', `${MAIN_AT}:${git('rev-parse', '--show-prefix')}safety.mjs`) + '\n');
+  mainClassify = (await import(pathToFileURL(file))).classifyCommand;
+} catch (e) { mainWhy = String(e.stderr || e.message).trim().split('\n')[0]; }
+// The last review's commands aimed at the hints (environment values, digits): main's verdicts, pinned.
+const HINTS = [
+  ["echo \"/tmp/app.p$$\"",'safe'], ["mkdir \"/tmp/build.p$RANDOM\"",'safe'], ["echo \"page.p$((n+1))\"",'ask'], ["echo \"part.p$i\"",'safe'],
+  ["cp out.bin \"out.p$?\"",'ask'], ["ls ~/.${SHELL##*/}rc",'safe'], ["cat ~/.${SHELL##*/}rc",'safe'], ["echo \"$HOME/.$USER\"",'safe'],
+  ["echo \"strings.$LANG\"",'safe'], ["echo \"locale-${LANG%%.*}.json\"",'safe'], ["ls \"$TMPDIR\"",'safe'],
+  ["echo \"$TMPDIR/key-$$\"",'safe'], ["export PATH=\"$PATH:$HOME/.cargo/bin\"",'ask'], ["export PATH=\"$HOME/.npm-global/bin:$PATH\"",'ask'],
+  ["echo \"$PATH\" | grep -c \"\\.local\"",'safe'], ["echo \"${PATH%%:*}\"",'safe'], ["echo \"$TERM.$COLUMNS\"",'safe'],
+  ["echo \"$HOSTNAME.local\"",'safe'], ["ssh \"$USER@$HOST.example.com\" uptime",'ask'],
+  ["scp \"build/$name.tgz\" \"$USER@$HOST:/srv/$name/\"",'ask'], ["echo \"$OSTYPE-$HOSTTYPE.tar.gz\"",'safe'],
+  ["echo \"node-$OSTYPE.$HOSTTYPE\"",'safe'], ["echo \"${0##*/}: usage\"",'safe'], ["echo \"$0.log\"",'safe'], ["echo \"$SHELL -c\"",'safe'],
+  ["echo \"id_$USER\"",'safe'], ["echo \"$USER.pub\"",'safe'], ["echo \"${USER}_rsa\"",'safe'], ["ls \"/Users/$USER/Library/Caches\"",'safe'],
+  ["ls \"/Users/$USER/Library/Application Support/$APP\"",'safe'], ["echo \"$LOGNAME:$UID\"",'safe'], ["echo \"build.$SHLVL\"",'safe'],
+  ["echo \"$PWD/.config\"",'safe'], ["ls \"$PWD\"/*.json",'safe'], ["cat \"$PWD/package.json\"",'safe'], ["x=12; echo \"v.$x\"",'safe'],
+  ["x=1; echo \"step.$x of ${x}2\"",'safe'], ["n=2; echo \"page$n.png\"",'safe'], ["e=en; echo \"lang.$e\"",'safe'],
+  ["ext=key; echo \"skip *.$ext files\"",'safe'], ["ext=pem; ls docs/*.$ext",'safe'], ["name=config; cat \"docs/$name.md\"",'safe'],
+  ["d=.config; ls ~/$d",'safe'], ["d=src; cat $d/index.ts",'safe'], ["p=./dist; ls $p/*.js",'safe'], ["f=README; cat ${f}.md",'safe'],
+  ["printf -v out '%s.%s' \"$base\" json; echo \"$out\"",'safe'], ["printf -v n '%03d' 7; echo \"img$n.png\"",'safe'],
+  ["echo x | xargs -I% echo \"%.txt\"",'safe'], ["echo \"$files\" | tr ' ' '\\n' | xargs -I% cp % backup/",'ask'],
+  ["seq 3 | xargs -I% touch \"part%.txt\"",'ask'], ["echo abc | rev | xargs -I% echo %",'ask'], ["cd ~/Projects; ls $PWD/*.md",'safe'],
+  ["cd -- src && ls $PWD",'safe'], ["echo ${x/a/b} ${y//-/_} ${z#prefix} ${w%suffix}",'safe'], ["echo \"${name/%.ts/.js}\"",'safe'],
+  ["echo \"${path/#$HOME/~}\"",'safe'], ["echo \"v$((major+1)).0.0\"",'ask'], ["echo $[1+2].txt",'safe'], ["echo {1..12}.p",'safe'],
+];
 // Stricter than main on purpose: a variable next to .env written in the word (main already blocks echo "$a.key").
-const STRICTER = new Set(['echo "$a.env"', 'echo ".env.$NAME"', 'export ENV_FILE=".env.$STAGE"', 'cat .env.$NAME', 'cat ".env.$NAME"']);
-let same = 0, stale = 0;
-for (const [c, pinned] of [...SPLICED, ...EVERYDAY, ...MORE]) {
+const STRICTER = new Set(['echo "$a.env"', 'echo ".env.$NAME"', 'export ENV_FILE=".env.$STAGE"', 'cat .env.$NAME', 'cat ".env.$NAME"', 'ext=pem; ls docs/*.$ext']);
+let same = 0, stale = 0, skipped = 0;
+for (const [c, pinned] of [...SPLICED, ...EVERYDAY, ...MORE, ...HINTS]) {
+  if (!mainClassify) skipped++;
   const live = mainClassify?.(c, home).level;
   if (live && live !== pinned) { stale++; failures.push(`${JSON.stringify(c)}: pinned ${pinned}, main's code says ${live} (regenerate the pinned verdicts)`); }
   if (STRICTER.has(c)) want(c, BLOCK);
@@ -183,4 +214,5 @@ for (const c of ['cat ~/.ssh/config ' + '$(echo '.repeat(17) + 'x' + ')'.repeat(
 
 fs.rmSync(home, { recursive: true, force: true });
 assert.equal(failures.length, 0, `\n${failures.join('\n')}`);
-console.log(`shell-built names tests: passed (${count} cases: ${BUILT.length} examples, ${REVIEW.length} from the review, ${FINAL.length} from the final review, ${sweep} from the sweep; ${same} non-secret splices and everyday commands (${SPLICED.length} + ${EVERYDAY.length} + ${MORE.length}) with main's verdict from ${mainClassify ? `main's own code at ${mainAt}` : 'pinned verdicts'}, ${STRICTER.size} stricter on purpose)`);
+if (!mainClassify) console.log(`shell-built names: SKIPPED the live comparison with main's code at ${MAIN_AT.slice(0, 7)} for ${skipped} rows (${mainWhy || 'not in this checkout'}); those rows were checked against their pinned verdicts only.`);
+console.log(`shell-built names tests: passed (${count} cases: ${BUILT.length} examples, ${REVIEW.length} from the review, ${FINAL.length} from the final review, ${LAST.length} from the last review, ${sweep} from the sweep; ${same} non-secret splices and everyday commands (${SPLICED.length} + ${EVERYDAY.length} + ${MORE.length} + ${HINTS.length}) with main's verdict from ${mainClassify ? `main's own code at ${MAIN_AT.slice(0, 7)}` : 'pinned verdicts (live comparison skipped)'}, ${STRICTER.size} stricter on purpose; ${FAST.length} short commands timed)`);
