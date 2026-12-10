@@ -96,6 +96,9 @@ for (const c of ['echo ' + '$(echo '.repeat(20000), 'echo ' + '$(echo '.repeat(2
   want(c, ASK);
   if (Date.now() - t0 > 2000) failures.push(`${c.slice(0, 30)}... took ${Date.now() - t0} ms`);
 }
+// A command too big to read still goes through main's rules: what main blocks stays blocked.
+for (const c of ['cat ~/.ssh/config ' + '$(echo '.repeat(17) + 'x' + ')'.repeat(17), 'cat ~/.ssh/id_rsa ' + 'a '.repeat(5200),
+  'cat ~/.ssh/config; echo ./' + '$a'.repeat(4100), 'cat ~/.ssh/config; echo ' + '('.repeat(250), 'rm -rf ~ ' + 'a '.repeat(5200)]) want(c, BLOCK);
 
 // Windows cmd: %NAME% and %NAME:~0,0% can be empty, ^ is cmd's escape.
 {

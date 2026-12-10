@@ -787,6 +787,8 @@ export function classifyCommand(cmd, home, { exists, cwd: start = null, own = nu
   if (/:\s*\(\s*\)\s*\{.*:\s*\|\s*:.*\}/.test(s)) return verdict(BLOCK, 'That is a fork bomb.');
   if (/\b(curl|wget|fetch)\b[^|;&]*\|\s*(sudo\s+)?(ba|z|da|k|fi)?sh\b/.test(s) || /\bbase64\s+(-d|--decode|-D)\b[^|]*\|\s*(ba|z)?sh\b/.test(s)) return verdict(BLOCK, 'Downloading a script and running it straight away skips every check.');
   // A secret's name the shell builds (see builtSecret). Not for code another language runs (node -e, python -c).
+  // A command too big to read this way still goes through every rule below; it then asks only where they say safe.
+  let tooBig = false;
   if (!notShell) {
     const plain = s0.replace(/\\\n/g, '').replace(/["'\\]/g, '').toLowerCase(), sets = new Map(), last = new Map();
     // Text set earlier in the line (X=.k, X+=y, printf -v X %s%s a b), with $X in it replaced by what X was set to.
@@ -800,7 +802,7 @@ export function classifyCommand(cmd, home, { exists, cwd: start = null, own = nu
     const known = !/\b(eval|source|read|export|typeset|declare|local|readonly|set|unset|env|printf|setopt|emulate|alias|function|let|getopts|mapfile|readarray|vared)\b|\(\s*p|(^|[^$\w{])home\b|\$\{home[^}]/.test(plain);
     let b;
     try { b = builtSecret(s0, { realHome: home, home: known ? home : null, cwd: start ? norm(start, home) : home, sets, until: Date.now() + CAP.ms, words: { n: 0 } }); }
-    catch { return verdict(ASK, 'That command is too long or too deeply nested for me to check the names in it.'); }
+    catch { tooBig = true; }
     if (b) return verdict(BLOCK, `${b.length > 80 ? `${b.slice(0, 77)}...` : b} is a name the shell builds into one with passwords or keys, so I never touch it.`);
   }
   const parts = splitCommand(s);
@@ -829,6 +831,7 @@ export function classifyCommand(cmd, home, { exists, cwd: start = null, own = nu
   }
   // Command substitution and background jobs change things in ways the parts don't show.
   if (level === SAFE && (/\$\(|`/.test(s) || /(^|\s)&\s*$/.test(s))) level = ASK;
+  if (tooBig && level === SAFE) return verdict(ASK, 'That command is too long or too deeply nested for me to check the names in it.');
   return verdict(level, reason);
 }
 
