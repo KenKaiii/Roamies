@@ -8,7 +8,7 @@ import { recordClaudeCodeRateLimit } from '@kenkaiiii/gg-core';
 import { ZodError, prettifyError } from 'zod';
 import crypto from 'node:crypto';
 
-export const MCP_SERVER = 'gg';
+const MCP_SERVER = 'gg';
 const TOOL_PREFIX = `mcp__${MCP_SERVER}__`;
 const DEFAULT_TOOL_TIMEOUT_MS = 300_000;
 // Our own per-tool timeout must fire first so its specific message reaches the model.
@@ -23,12 +23,12 @@ const SPARE_IDLE_MS = 5 * 60_000; // a warm process unused this long is let go (
 // Claude Code runs our tools side by side only when they're marked read-only; the rest wait for each other.
 export const READ_ONLY_TOOLS = new Set(['web_search', 'web_fetch', 'read_file', 'list_files', 'search_files', 'take_screenshot', 'read_window', 'list_windows', 'desktop_snapshot', 'see_photo', 'about_roamies', 'list_commitments', 'list_jobs', 'use_skill']);
 
-export const stripToolPrefix = (name) => (name.startsWith(TOOL_PREFIX) ? name.slice(TOOL_PREFIX.length) : name);
-export const effortForThinking = (level) => (!level ? undefined : level === 'ultra' ? 'max' : level);
+const stripToolPrefix = (name) => (name.startsWith(TOOL_PREFIX) ? name.slice(TOOL_PREFIX.length) : name);
+const effortForThinking = (level) => (!level ? undefined : level === 'ultra' ? 'max' : level);
 
 // ---------- events: SDK messages → gg-agent events and our transcript ----------
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
-export function toUsage(raw) {
+function toUsage(raw) {
   const u = raw ?? {};
   const usage = { inputTokens: num(u.input_tokens), outputTokens: num(u.output_tokens) };
   const reasoning = num(u.output_tokens_details?.thinking_tokens);
@@ -65,7 +65,7 @@ function fromSdkToolResult(b) {
 }
 const resultText = (c) => (typeof c === 'string' ? c : c.map((p) => (p.type === 'text' ? p.text : `[${p.type}]`)).join('\n'));
 
-export function toSdkUserContent(content) {
+function toSdkUserContent(content) {
   if (typeof content === 'string') return [{ type: 'text', text: content }];
   return content.map((p) => {
     if (p.type === 'text') return { type: 'text', text: p.text };
@@ -229,7 +229,7 @@ const preview = (c) => (typeof c === 'string' ? c : c.map((b) => (b.type === 'te
 const toMcpContent = (c) => (typeof c === 'string' ? (c ? [{ type: 'text', text: c }] : [])
   : c.map((b) => (b.type === 'text' ? { type: 'text', text: b.text } : b.type === 'image' ? { type: 'image', data: b.data, mimeType: b.mediaType } : { type: 'text', text: `[${b.mediaType} omitted: not supported here]` })));
 
-export function createToolBridge({ tools, signal, maxToolResultChars, onEvent }) {
+function createToolBridge({ tools, signal, maxToolResultChars, onEvent }) {
   const results = new Map(), invalidCounts = new Map();
   async function callTool(name, args, toolCallId, cancel) {
     const t0 = Date.now();
@@ -371,7 +371,7 @@ function sdkOptions(o, resume, link) {
   return { bridge, abortController, options };
 }
 /** Starts a spare for a next request with these options, unless one is already waiting for exactly that. */
-export function warmSpare(o, resume) {
+function warmSpare(o, resume) {
   const key = spareKey(o, resume);
   if (spare?.key === key) { clearTimeout(spare.timer); spare.timer = setTimeout(closeSpare, SPARE_IDLE_MS); spare.timer.unref?.(); return; }
   closeSpare();

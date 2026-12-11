@@ -160,7 +160,7 @@ export const soundsWrong = (text) => /^\s*(?:no+\b|nope\b|wrong\b|that'?s (?:not
 // Short praise and nothing else: "great, now do March" is a new request, not a rating.
 const PRAISE = /^(?:(?:oh|wow|yes|yep|yeah|ok|okay|ha)[\s,!.]+)*(?:(?:that'?s|that is|it'?s|this is)\s+)?(?:good( one| job| work| stuff)?|great( job| work| stuff)?|nice( one| job| work)?|well done|nailed it|perfect|perfecto|exactly( right| it)?|spot on|awesome|brilliant|excellent|amazing|fantastic|legend|love it|(?:yes,? )?that'?s (?:it|right|correct|what i wanted)|right|correct|you got it|that worked|it worked|works( now| great| perfectly)?|(?:good|great|nice),? (?:that|it) worked)(?:[\s,!.]+(?:thanks|thank you|thx|ty|cheers|mate|buddy|roamies?|that worked|it worked|good job|well done))*[\s!.:)\u{1F300}-\u{1FAFF}\u2600-\u27BF\uFE0F]*$/iu;
 /** Their next message is short praise for the last answer. */
-export const soundsRight = (text) => { const t = String(text ?? '').trim(); return t.length > 0 && t.length <= 60 && PRAISE.test(t); };
+const soundsRight = (text) => { const t = String(text ?? '').trim(); return t.length > 0 && t.length <= 60 && PRAISE.test(t); };
 
 // "stop", "undo that", "no thanks": acting on it or declining, not saying what was wrong.
 const NOT_A_RATING = /^\s*(?:no+|nope)\b[\s,!.]*(?:thanks|thank you|thx|that'?s (?:all|it|fine)|all good|i'?m good|nothing|not now|later)\b/i;

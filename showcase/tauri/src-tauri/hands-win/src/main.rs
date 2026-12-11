@@ -23,6 +23,9 @@
 
 mod logic;
 
+#[cfg(test)]
+mod act_test;
+
 #[cfg(windows)]
 mod act;
 #[cfg(windows)]
