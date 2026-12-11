@@ -599,6 +599,9 @@
     const m = findModel(value);
     if (!m) return null;
     const stops = effortStops(m);
+    // A server the user added rarely says which models think, so they can say it here (#248).
+    const added = stops ? null : (state.localServers ?? []).find((x) => x.custom && value.startsWith(`local:local/${x.id}/`));
+    if (added) return el('p', { className: 'effort-none' }, `${added.label} didn't say if its models can think. `, link('They can', () => act(`local:thinks:${added.id}`), { k: `thinks:${added.id}`, aria: `${added.label}'s models can think` }));
     if (!stops) return el('p', { className: 'effort-none', textContent: "This model doesn't think." });
     const ticks = el('div', { className: 'effort-ticks', 'aria-hidden': 'true' }, stops.map((s, i) => { const t = el('span', { textContent: EFFORT_NAMES[s] ?? s }); t.style.setProperty('--i', i); return t; }));
     ticks.style.setProperty('--n', stops.length);

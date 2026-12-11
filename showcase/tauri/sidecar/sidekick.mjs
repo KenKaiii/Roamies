@@ -496,6 +496,14 @@ async function addServer({ label, baseUrl, key, images }) {
   await refreshAuth(); ensureModel(); menu();
   panelNote(connectedNote(s, r), !r.models.length);
 }
+// The Effort row's "They can" (#248): an added server's models think. Servers rarely say, so gg-core can't tell.
+async function serverThinks(id) {
+  const s = Array.isArray(config.localServers) ? config.localServers.find((x) => x?.id === id) : null;
+  if (!s || s.thinks === true) return;
+  s.thinks = true; saveConfig();
+  await syncLocal();
+  agent = null; menu();
+}
 async function removeServer(id) {
   const s = servers().find((x) => x.id === id);
   if (!s) return;
@@ -2642,6 +2650,7 @@ async function onMenu(id, via) {
   else if (id.startsWith('signout:')) signOut(id.slice(8));
   else if (id.startsWith('local:connect:')) connectServer(id.slice(14));
   else if (id.startsWith('local:remove:')) removeServer(id.slice(13));
+  else if (id.startsWith('local:thinks:')) serverThinks(id.slice(13));
   else if (id.startsWith('size:') && SIZES.some(([s]) => s === id.slice(5))) { config.size = id.slice(5); saveConfig(); ui({ kind: 'size', size: config.size }); menu(); }
   else if (id.startsWith('look:')) setLook(id.slice(5));
   else if (id === 'replies:text') setReplies('text');

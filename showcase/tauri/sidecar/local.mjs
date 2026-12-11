@@ -18,12 +18,13 @@ export const MIN_CONTEXT = 32_768;
 export const withWindow = (info, contextWindow) => ({ ...info, contextWindow, maxOutputTokens: Math.max(512, Math.min(4096, Math.floor(contextWindow / 4))) });
 
 // A server the user added that doesn't say a model's window (hosted APIs like NVIDIA NIM list only ids) gets Roamies'
-// minimum, not gg-core's 4k guess: fitted to half of 4k, every earlier turn was dropped (#150).
+// minimum, not gg-core's 4k guess: fitted to half of 4k, every earlier turn was dropped (#150). Its models think when the
+// user said they do: servers don't say, so gg-core marks them as not thinking and Effort was stuck at Off (#248).
 /** Models that use tools, seeing images or not: those that don't can still be subagents. `windows`: measured contexts by id. */
 export const toolModels = (probes, windows = new Map()) => probes.filter((p) => p.reachable).flatMap((p) => p.models
   .filter((m) => m.supportsTools)
   .map((m) => {
-    const info = toModelInfo(m, p.endpoint);
+    const info = toModelInfo(p.endpoint.supportsThinking ? { ...m, supportsThinking: true } : m, p.endpoint);
     if (m.contextWindowKnown) return info;
     if (windows.has(info.id)) return withWindow(info, windows.get(info.id));
     return p.endpoint.custom ? withWindow(info, MIN_CONTEXT) : info;
@@ -40,6 +41,7 @@ export const serverList = (saved) => [...BUILT_IN, ...(Array.isArray(saved) ? sa
   id: s.id, label: s.label, baseUrl: s.baseUrl, kind: 'custom', custom: true,
   // Off means "let the server say" (llama.cpp reports it), not "never".
   ...(s.images === true ? { supportsImages: true } : {}),
+  ...(s.thinks === true ? { supportsThinking: true } : {}),
 }))];
 
 /** The server a local model id runs on, from the list. */
