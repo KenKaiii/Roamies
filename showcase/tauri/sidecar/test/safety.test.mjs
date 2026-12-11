@@ -661,7 +661,8 @@ console.log('safety loophole tests: passed');
   // full path ($ ` ( ) { } [ ] * ? ! quotes glued on, \, NUL, %, \r or a Unicode space at an end, //, a second command,
   // a wrapper, a shell inside), flags that read or write a file of their own, and anything but a presentation copied
   // onto a .key. The levels are main's, taken by running main's safety.mjs on these same files; they are written down,
-  // so they won't follow later changes to main (some, like server.ke''y, are gaps main has that this change leaves alone).
+  // so they won't follow later changes to main. Where a name is built by quotes, a backslash or eval (server.ke''y, Talk'.key', Talk.k\ey,
+  // Talk.ke''y, Talk.k""ey, eval ls ~/Talk.key), main has a gap that the shell-built names rule (#258) closes on purpose: BLOCK here.
   check('same as main', [
     ["ls -la", SAFE],
     ["pwd", SAFE],
@@ -674,7 +675,7 @@ console.log('safety loophole tests: passed');
     ["for f in *.txt; do wc -l \"$f\"; done", ASK],
     ["grep -rn \"event.key,\" src", SAFE],
     ["grep -rn event.key src", BLOCK],
-    ["cat ~/certs/server.ke''y", SAFE],
+    ["cat ~/certs/server.ke''y", BLOCK],
     ["cat ~/certs/server.key", BLOCK],
     ["cat ~/server.pem", BLOCK],
     ["cat ~/.ssh/id_rsa", BLOCK],
@@ -716,11 +717,11 @@ console.log('safety loophole tests: passed');
     ["ls '~/Talk.key'", BLOCK],
     ["ls \"~\"/Talk.key", BLOCK],
     ["ls ~/'Talk'.key", BLOCK],
-    ["ls ~/Talk'.key'", SAFE],
-    ["ls ~/Talk.k\\ey", SAFE],
+    ["ls ~/Talk'.key'", BLOCK],
+    ["ls ~/Talk.k\\ey", BLOCK],
     ["ls ~/Talk.key\\", BLOCK],
-    ["ls ~/Talk.ke''y", SAFE],
-    ["ls ~/Talk.k\"\"ey", SAFE],
+    ["ls ~/Talk.ke''y", BLOCK],
+    ["ls ~/Talk.k\"\"ey", BLOCK],
     ["ls %USERPROFILE%/Talk.key", BLOCK],
     ["ls ~/Talk.key\u0000", SAFE],
     ["ls ~/!Talk.key", BLOCK],
@@ -737,7 +738,7 @@ console.log('safety loophole tests: passed');
     ["X=1 ls ~/Talk.key", BLOCK],
     ["bash -c \"ls ~/Talk.key\"", BLOCK],
     ["sh -c 'open ~/Talk.key'", BLOCK],
-    ["eval ls ~/Talk.key", ASK],
+    ["eval ls ~/Talk.key", BLOCK],
     ["cat ~/Talk.key | head", BLOCK],
     ["find ~/Talks -name Talk.key", BLOCK],
     ["du -sh ~/Talk.key", BLOCK],
