@@ -1,6 +1,6 @@
 // Models served by Ollama, LM Studio and the user's own servers. Run: npm test
 import assert from 'node:assert/strict';
-import { LOCAL_API_KEY_PLACEHOLDER, getAuthStorageKeys, getModel, getModelsForProvider } from '@kenkaiiii/gg-core';
+import { LOCAL_API_KEY_PLACEHOLDER, getAuthStorageKeys, getModel, getModelsForProvider, getSupportedThinkingLevels } from '@kenkaiiii/gg-core';
 import {
   LMSTUDIO, MAX_SERVERS, MIN_CONTEXT, OLLAMA, OLLAMA_KEY, connectLocal, contextNote, downNote, forgetLocal, localModels, newServer, noModelsNote,
   serverFor, serverList, serverUrl, syncLocal,
@@ -155,5 +155,25 @@ assert.match(downNote(gpu, 'http://10.0.0.5:8000/v1 rejected the API key (HTTP 4
 assert.match(contextNote(4096, LMSTUDIO), /LM Studio gives this model only 4k.*Context Length/);
 assert.match(contextNote(8192, gpu), /GPU box says this model has only 8k/);
 assert.equal(contextNote(MIN_CONTEXT, gpu), '');
+
+// Regression (#248): a server the user adds (STRATA, llama.cpp, vLLM…) doesn't say which models think, so gg-core marks
+// them as not thinking and the Effort slider was stuck ("This model doesn't think"). Once the user says its models can
+// (`thinks` in config.localServers), they get Effort levels; a server without it still lets gg-core say.
+const [strata, plain] = serverList([
+  { id: 'strata', label: 'STRATA', baseUrl: 'http://127.0.0.1:8000/v1', images: false, thinks: true },
+  { id: 'plain', label: 'Plain', baseUrl: 'http://h:2/v1', thinks: 'yes' },
+]).slice(2);
+assert.equal(strata.supportsThinking, true);
+assert.equal('supportsThinking' in plain, false, 'only true turns it on');
+// What gg-core's probe gives a model on such a server: thinking unknown, so false.
+const gguf = (endpointId) => model('Qwen3-14B-IQ3_S.gguf', { endpointId, supportsImages: false, supportsThinking: false });
+await connectLocal(auth, strata, { probe: async (e) => ({ endpoint: e, reachable: true, models: [gguf('strata')] }) });
+await connectLocal(auth, plain, { probe: async (e) => ({ endpoint: e, reachable: true, models: [gguf('plain')] }) });
+assert.equal(getModel('local/strata/Qwen3-14B-IQ3_S.gguf').supportsThinking, true);
+assert.deepEqual(getSupportedThinkingLevels('local', 'local/strata/Qwen3-14B-IQ3_S.gguf'), ['low', 'medium', 'high'], 'so its Effort slider has stops');
+assert.equal(getModel('local/strata/Qwen3-14B-IQ3_S.gguf').contextWindow, MIN_CONTEXT, 'and the rest is as before');
+assert.equal(getModel('local/plain/Qwen3-14B-IQ3_S.gguf').supportsThinking, false);
+assert.deepEqual(getSupportedThinkingLevels('local', 'local/plain/Qwen3-14B-IQ3_S.gguf'), []);
+forgetLocal('strata'); forgetLocal('plain');
 
 console.log('local: ok');
