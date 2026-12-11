@@ -377,6 +377,11 @@ console.log('shape radius tests: passed');
   assert.match(one({ kind: 'quiz', questions: [{ ...q, options: ['Mars', 'mars '] , answer: 'Mars' }] })[0], /two options are the same/);
   assert.ok(!ok({ beats: [{ say: 'x', marks: [{ kind: 'quiz', questions: [{ ...q, options: ['only one'] }] }] }] }), 'a question needs two options');
   assert.match(one({ kind: 'quiz' })[0], /needs questions/);
+  // #261: a round of 20 questions fits on one card, so its score isn't split across two.
+  const many = (n) => Array.from({ length: n }, (_, i) => ({ ...q, text: `Question ${i + 1}?` }));
+  assert.equal(LIMITS.questions, 20);
+  fine({ kind: 'quiz', questions: many(20) }, 'a quiz of 20 questions');
+  assert.ok(!ok({ beats: [{ say: 'x', marks: [{ kind: 'quiz', questions: many(21) }] }] }), 'no more than 20 questions');
   // A quiz answered on screen: the score and what was missed, in words for the model's next request.
   const { quizNote } = await import('../draw.mjs');
   const [qb] = await resolveTargets([{ say: 'x', marks: [{ kind: 'quiz', title: 'Planets', questions: [q, { text: 'Biggest planet?', options: ['Jupiter', 'Saturn'], answer: 'Jupiter' }, { text: 'Red planet?', options: ['Mars', 'Venus'], answer: 'Mars' }] }] }], {});
@@ -384,6 +389,7 @@ console.log('shape radius tests: passed');
   assert.equal(quizNote(qb.marks[0], [1, 1]), 'They answered the quiz “Planets” on screen by clicking: 1 of 3 right. Missed: “Biggest planet?” (they picked “Saturn”; the answer is “Jupiter”); “Red planet?” (they skipped it; the answer is “Mars”).');
   assert.match(quizNote(qb.marks[0], ['x', 99, -1]), /0 of 3 right/, 'anything that is not one of the options counts as skipped');
   assert.equal(quizNote(undefined, [0]), null, 'a quiz that is no longer on screen says nothing');
+  assert.equal(quizNote(qb.marks[0], [1, 0, 0], 2), 'They answered the quiz “Planets” on screen by clicking: 3 of 3 right after another go at the 2 they missed.', 'a retry of the missed ones says so');
   console.log('geometry and quiz tests: passed');
 
   // what reaches the overlay is already worked out

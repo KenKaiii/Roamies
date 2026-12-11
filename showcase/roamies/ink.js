@@ -1768,7 +1768,8 @@
 
   // ---------------------------------------------------------------- quizzes: answered by clicking, marked at once
   // One question at a time. A click on an option marks it right or wrong there and then (a tick or a cross as well as
-  // a colour) and shows why; the last Next shows the score and tells the sidecar which options were picked.
+  // a colour) and shows why; the last Next shows the score and tells the sidecar which options were picked. From the
+  // score, Try again goes round all of it and Retry missed only the ones they got wrong.
   async function drawQuiz(m) {
     const qs = m.questions, QF = `600 13px ${MONO}`, PAD = 18, OPX = 34, NUMF = `500 10px ${MONO}`;
     const lay = (w) => {
@@ -1782,31 +1783,47 @@
     };
     let L = lay(360);
     if (L.h > maxCardH()) L = lay(460);
-    const { w, pages, sum } = L, sumTops = []; let sy = 96; for (const r of sum) { sumTops.push(sy); sy += r.length * 16 + 8; }
-    const h = Math.max(L.h, 26 + sy + 10 + 44), picks = [], S = { i: 0, done: false, at: now(), answered: 0, down: 0 }, marks = new Map();
+    // Sized for the questions; the score page lists every question, so it grows the card (and scrolls past the screen).
+    const { w, pages, sum } = L, hQ = L.h, SCOREF = `800 30px ${DOTO}`, all = qs.map((_, i) => i), picks = [], marks = new Map();
+    const S = { order: all, i: 0, done: false, at: now(), answered: 0, down: 0, downId: '', btns: [], tops: [] };
+    let h = hQ;
     const glyph = (key, ok) => (marks.has(key) ? marks.get(key) : marks.set(key, ok ? [tickPts()] : crossPts()).get(key));
     const score = () => qs.filter((q, i) => picks[i] === q.right).length;
+    const missed = () => all.filter((i) => picks[i] !== qs[i].right);
+    // The score page: its buttons beside the score when they fit, else under it, so they never scroll away; then the list.
+    const scorePage = () => {
+      const n = missed().length, bs = [['again', 'Try again'], ...(n && n < qs.length ? [['missed', `Retry ${n} missed`]] : [])].map(([id, label]) => ({ id, label, bw: Math.round(textW(label, CHIP()) + 30) }));
+      const row = bs.reduce((s, q) => s + q.bw, 0) + 8 * (bs.length - 1), beside = PAD + textW(`${score()} of ${qs.length}`, SCOREF) + 16 + row <= w - PAD;
+      let bx = w - PAD - row;
+      S.btns = bs.map((q) => { const r = [bx, beside ? 30 : 88, q.bw, 28]; bx += q.bw + 8; return { ...q, r }; });
+      let sy = beside ? 96 : 136;
+      S.tops = sum.map((rows) => { const top = sy; sy += rows.length * 16 + 8; return top; });
+      return 26 + sy + 8;
+    };
     let hits = [];
     const c = await card(m, w, h, function (b, l, t, x, y) {
       hits = [];
       const a = t - S.at;
       if (S.done) {
-        typed(b, `${score()} of ${qs.length}`, x + PAD, y + 52, `800 30px ${DOTO}`, TEXT, a / 0.4);
+        typed(b, `${score()} of ${qs.length}`, x + PAD, y + 52, SCOREF, TEXT, a / 0.4);
         typed(b, 'right', x + PAD, y + 74, SMALL, DIM, (a - 0.3) / 0.3);
+        const step = Math.min(0.12, 1.2 / qs.length);
         sum.forEach((rows, i) => {
-          const ok = picks[i] === qs[i].right, aa = a - 0.4 - i * 0.12;
+          const ok = picks[i] === qs[i].right, aa = a - 0.4 - i * step;
           if (aa <= 0) return;
-          glyph(`s${i}`, ok).forEach((pts, k) => pen(b, l, this, placed(this, `s${i}.${k}`, pts, x + PAD, y + sumTops[i] - 10), strokeAt(aa - k * 0.1, 0.2), tone(ok ? 'lime' : 'coral'), { key: `s${i}.${k}`, w: 2.4 }));
-          wrapped(b, rows, x + PAD + 26, y + sumTops[i], 16, TD, TEXT, aa / 0.3);
+          glyph(`s${i}`, ok).forEach((pts, k) => pen(b, l, this, placed(this, `s${i}.${k}`, pts, x + PAD, y + S.tops[i] - 10), strokeAt(aa - k * 0.1, 0.2), tone(ok ? 'lime' : 'coral'), { key: `s${i}.${k}`, w: 2.4 }));
+          wrapped(b, rows, x + PAD + 26, y + S.tops[i], 16, TD, TEXT, aa / 0.3);
         });
-        // One thing to do next: have another go (the card's × puts it away).
-        const bw = Math.round(textW('Try again', CHIP()) + 30), br = [x + w - PAD - bw, y + h - 26 - 44, bw, 28];
-        chip(b, br[0], br[1], br[2], br[3], 'Try again', a - 0.6, { hover: this.hoverId === 'again', down: now() - S.down < 0.15 });
-        hits.push({ rect: br, kind: 'pick', id: 'again' });
+        // What to do next: have another go at all of it, or only at what was missed (the card's × puts it away).
+        for (const q of S.btns) {
+          const br = [x + q.r[0], y + q.r[1], q.r[2], q.r[3]];
+          chip(b, br[0], br[1], br[2], br[3], q.label, a - 0.6, { hover: this.hoverId === q.id, down: S.downId === q.id && now() - S.down < 0.15 });
+          hits.push({ rect: br, kind: 'pick', id: q.id });
+        }
         return;
       }
-      const pg = pages[S.i], q = qs[S.i], picked = picks[S.i], answered = picked != null, since = t - S.answered;
-      typed(b, `${S.i + 1} / ${qs.length}`, x + w - PAD, y + 18, NUMF, DIM, 1, { anchor: 'end' });
+      const pg = pages[S.i], q = qs[S.i], picked = picks[S.i], answered = picked != null, since = t - S.answered, pos = S.order.indexOf(S.i), last = pos === S.order.length - 1;
+      typed(b, `${S.order.length < qs.length ? 'retry · ' : ''}${pos + 1} / ${S.order.length}`, x + w - PAD, y + 18, NUMF, DIM, 1, { anchor: 'end' });
       pg.text.forEach((r, k) => typed(b, r, x + PAD, y + 36 + k * 18, QF, TEXT, (a - k * 0.15) / 0.4));
       pg.opts.forEach((rows, k) => {
         const oy = y + pg.tops[k], oh = rows.length * 16 + 14, r = [x + PAD, oy, w - 2 * PAD, oh], right = k === q.right, mine = picked === k, hot = !answered && this.hoverId === `o${k}`;
@@ -1824,21 +1841,34 @@
       if (!answered) return;
       typed(b, picked === q.right ? 'Right.' : `Not quite: it's ${'ABCD'[q.right]}.`, x + PAD, y + pg.whyY, TD1, TEXT, since / 0.25);
       wrapped(b, pg.why, x + PAD, y + pg.whyY + 18, 14, SMALL, DIM, (since - 0.2) / 0.5);
-      const label = S.i < qs.length - 1 ? 'Next' : 'See score', bw = Math.round(textW(label, CHIP()) + 30), br = [x + w - PAD - bw, y + h - 26 - 44, bw, 28];
-      chip(b, br[0], br[1], br[2], br[3], label, since - 0.15, { hover: this.hoverId === 'next', down: now() - S.down < 0.15 });
+      const label = last ? 'See score' : 'Next', bw = Math.round(textW(label, CHIP()) + 30), br = [x + w - PAD - bw, y + h - 26 - 44, bw, 28];
+      chip(b, br[0], br[1], br[2], br[3], label, since - 0.15, { hover: this.hoverId === 'next', down: S.downId === 'next' && now() - S.down < 0.15 });
       hits.push({ rect: br, kind: 'pick', id: 'next' });
     }, { title: m.title || 'quiz' });
     c.more = () => hits.map((q) => ({ ...q, part: m.part }));
     c.keep = true;
+    const resize = (nh) => { h = nh; c.sy = 0; c.grow(nh); };
+    // A round: every question, or only the ones missed; what was right before still counts in the score.
+    const begin = (order) => {
+      for (const i of order) delete picks[i];
+      marks.clear(); c.__at = {}; // a tick may be a cross now: drop the strokes placed for the last score
+      Object.assign(S, { order, i: order[0], done: false, at: now() + 0.12, down: now() });
+      resize(hQ); sfx('pip');
+    };
     c.pick = (id) => {
-      if (S.done) { if (id === 'again') { picks.length = 0; marks.clear(); Object.assign(S, { i: 0, done: false, at: now() + 0.12, down: now() }); sfx('pip'); touch(1.5); } return; }
+      if (S.done) { if (id === 'again' || id === 'missed') { S.downId = id; begin(id === 'again' ? all : missed()); touch(1.5); } return; }
       if (id !== 'next') {
         if (picks[S.i] != null) return;
         picks[S.i] = +String(id).slice(1); S.answered = now(); sfx(picks[S.i] === qs[S.i].right ? 'done' : 'poof');
       } else if (picks[S.i] != null) {
-        S.down = now(); S.at = now() + 0.12; sfx('pip');
-        if (S.i < qs.length - 1) S.i++;
-        else { S.done = true; if (score() === qs.length) sfx('hype'); R.ink.send?.({ type: 'quiz_done', part: m.part, picks: qs.map((_, i) => picks[i] ?? -1) }); }
+        S.down = now(); S.downId = 'next'; S.at = now() + 0.12; sfx('pip');
+        const pos = S.order.indexOf(S.i);
+        if (pos < S.order.length - 1) S.i = S.order[pos + 1];
+        else {
+          S.done = true; resize(Math.max(hQ, scorePage()));
+          if (score() === qs.length) sfx('hype');
+          R.ink.send?.({ type: 'quiz_done', part: m.part, picks: qs.map((_, i) => picks[i] ?? -1), ...(S.order.length < qs.length ? { retried: S.order.length } : {}) });
+        }
       }
       touch(1.5);
     };

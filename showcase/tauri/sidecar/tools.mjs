@@ -813,7 +813,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     pinned: (part, on) => { if (!on) pinned.delete(String(part)); else if (parts.has(String(part))) pinned.add(String(part)); },
     button: (part) => buttons.get(String(part)) ?? null,
     // A quiz was answered on screen (the option clicked for each question): how it went, in words for the model.
-    quizDone: (part, picks) => quizNote(quizzes.get(String(part)), picks),
+    quizDone: (part, picks, retried) => quizNote(quizzes.get(String(part)), picks, retried),
     // A drawn list changed on its card (tick, add, edit): the items after it (null if nothing changed). The part's
     // description follows, so "On screen now" lists what's really there.
     list: (part) => lists.get(String(part)),

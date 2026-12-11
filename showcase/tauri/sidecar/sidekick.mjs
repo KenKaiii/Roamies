@@ -38,7 +38,7 @@ import { EMOTES, EchoFilter, ReplyStream } from './reply.mjs';
 import { downloadModel, isReady, modelDir, sizeLabel, totalBytes } from './voicemodel.mjs';
 import { copyText, createTools, expand, fitImage, formatWindows, imageBlock, oneYesNoAtATime, winOpen } from './tools.mjs';
 import { describeMarks } from './marks.mjs';
-import { faviconFor } from './draw.mjs';
+import { faviconFor, LIMITS } from './draw.mjs';
 import { QUESTIONS, openNote, answerTurn, wantsSkip, endsChat, splitTurn, plain, stripNote, tourBeats, goalFrom, showcaseBeats } from './intro.mjs';
 import { SpeechText, CueFilter, VOICE_CUES, LISTEN_SECS, listenWait, listensAfter } from './speech.mjs';
 import { LIVE_IDLE, LIVE_WAIT, liveLine, saysGoodbye, wantsLive } from './live.mjs';
@@ -1118,8 +1118,8 @@ function onInkButton(part) {
 // A quiz answered on screen: how it went rides along with their next message (within half an hour), so the model
 // hears the score without a round trip for every click.
 let quizDone = null;
-function onQuizDone(part, picks) {
-  const note = ink.quizDone(part, picks);
+function onQuizDone(part, picks, retried) {
+  const note = ink.quizDone(part, picks, retried);
   if (!note) return;
   quizDone = { note, at: Date.now() };
   logLine('quiz_done', { part });
@@ -3065,7 +3065,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'ink_pinned') { ink.pinned(String(m.part), m.on === true); logLine('ink_pinned', { on: m.on === true }); } // a card kept on screen until its × (ink.js)
   else if (m.type === 'ink_action') onInkButton(String(m.part));
   else if (m.type === 'list_card') onListCard(String(m.part), m);
-  else if (m.type === 'quiz_done') onQuizDone(String(m.part), Array.isArray(m.picks) ? m.picks.slice(0, 12).map((v) => (Number.isInteger(v) ? v : -1)) : []);
+  else if (m.type === 'quiz_done') onQuizDone(String(m.part), Array.isArray(m.picks) ? m.picks.slice(0, LIMITS.questions).map((v) => (Number.isInteger(v) ? v : -1)) : [], Number.isInteger(m.retried) && m.retried > 0 ? m.retried : 0);
   else if (m.type === 'ink_cleared') { inkGone = true; ink.cleared(); endShowcase('gone'); }
   else if (m.type === 'user_click' && Number.isFinite(m.x) && Number.isFinite(m.y)) ink.userClick({ x: m.x, y: m.y, role: String(m.role ?? ''), app: String(m.app ?? ''), acts: m.acts === true });
   else if (m.type === 'update_status') onUpdateStatus(m);
