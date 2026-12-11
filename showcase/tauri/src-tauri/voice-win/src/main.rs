@@ -214,6 +214,8 @@ struct Voice {
     listen_at: f64,
     /// How long a hands-free take waits for words before giving up (auto-listen's setting; 8 s otherwise).
     nothing_wait: f64,
+    /// How long a pause ends a take: PAUSE_ENDS, or shorter for a live conversation's listen (listen_now).
+    pause_ends: f64,
     heard_at: f64,
     voice_at: f64,
     floor: NoiseFloor,
@@ -272,6 +274,7 @@ impl Voice {
             chord_at: 0.0,
             listen_at: 0.0,
             nothing_wait: 8.0,
+            pause_ends: PAUSE_ENDS,
             heard_at: 0.0,
             voice_at: 0.0,
             floor: NoiseFloor::default(),
@@ -419,7 +422,7 @@ impl Voice {
                 }
                 let quiet = now - self.heard_at.max(self.voice_at);
                 let stale = self.read_len.saturating_sub(self.heard_len) as f64 / RATE as f64;
-                if !self.best.is_empty() && quiet > PAUSE_ENDS {
+                if !self.best.is_empty() && quiet > self.pause_ends {
                     self.end("pause", now);
                     self.finish();
                 } else if !self.best.is_empty() && stale > STALE_ENDS {
@@ -444,6 +447,7 @@ impl Voice {
     fn arm(&mut self, now: f64) {
         self.phase = Phase::Armed;
         self.nothing_wait = 8.0;
+        self.pause_ends = PAUSE_ENDS;
         self.chord_at = now;
         self.best.clear();
         self.spoke = false;
@@ -661,7 +665,8 @@ impl Voice {
     }
 
     /// Start listening hands-free without a key press (after an area snap). Ends on a pause or a tap.
-    fn listen_now(&mut self, wait: Option<f64>) {
+    /// pause: how long a pause sends what was said (a live conversation asks for less than PAUSE_ENDS), 0.8 to 1.5 s.
+    fn listen_now(&mut self, wait: Option<f64>, pause: Option<f64>) {
         self.stop_wake();
         if self.phase != Phase::Idle {
             return;
@@ -669,6 +674,7 @@ impl Voice {
         let now = self.now();
         self.arm(now);
         self.nothing_wait = wait.unwrap_or(8.0).clamp(3.0, 15.0);
+        self.pause_ends = pause.unwrap_or(PAUSE_ENDS).clamp(0.8, PAUSE_ENDS);
         self.phase = Phase::HandsFree;
         self.blocked = true; // the snap shortcut's keys may still be held: don't read them as a tap
         self.show_listening("handsfree", now);
@@ -678,7 +684,7 @@ impl Voice {
     /// hands-free, the next one sends what was said (so does a pause).
     fn toggle(&mut self) {
         match self.phase {
-            Phase::Idle | Phase::Wake => self.listen_now(None),
+            Phase::Idle | Phase::Wake => self.listen_now(None, None),
             Phase::Armed | Phase::Holding | Phase::HandsFree => {
                 let now = self.now();
                 self.end("toggled", now);
@@ -834,6 +840,7 @@ impl Voice {
         self.wake_words = wake::tokens(&text).len().saturating_sub(wake::tokens(&rest).len());
         self.phase = Phase::HandsFree;
         self.nothing_wait = 8.0;
+        self.pause_ends = PAUSE_ENDS;
         self.chord_at = now;
         self.take += 1;
         self.spoke = true;
@@ -850,7 +857,7 @@ impl Voice {
             Ev::Cmd(msg) => match msg.get("cmd").and_then(Value::as_str) {
                 Some("cancel") => self.external_cancel(),
                 Some("listen") => {
-                    self.listen_now(msg.get("wait").and_then(Value::as_f64));
+                    self.listen_now(msg.get("wait").and_then(Value::as_f64), msg.get("pause").and_then(Value::as_f64));
                     self.needs_voice = true;
                 }
                 Some("toggle") => self.toggle(),
