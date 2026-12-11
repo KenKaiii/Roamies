@@ -7,7 +7,7 @@ import path from 'node:path';
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'roamies-mcp-test-'));
 process.env.HOME = TMP; process.env.USERPROFILE = TMP; delete process.env.ROAMIES_DATA_DIR;
 process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
-const { SECRET_MARK, createMcp, importPaths, toConfig, whereOf } = await import('../mcp.mjs');
+const { SECRET_MARK, createMcp, importPaths, oauthEntry, toConfig, whereOf } = await import('../mcp.mjs');
 const { DIR, flushWrites } = await import('../store.mjs');
 
 // A fake gg client: "notes" has two tools, "linear" needs sign-in until login, "broken" never connects.
@@ -17,15 +17,17 @@ const tool = (server, name, annotations) => ({ name: `mcp__${server}__${name}`, 
 const fake = {
   async connectAllDetailed(cfgs) {
     return cfgs.map((c) => {
-      calls.push(['connect', c.name, c.env ?? null, c.headers ?? null]);
+      calls.push(['connect', c.name, c.env ?? null, c.headers ?? null, c.oauth ?? null]);
       if (c.name.startsWith('linear') && !signedIn) return { name: c.name, ok: false, toolCount: 0, tools: [], error: 'Requires login.', requiresAuth: true };
+      // Like Gmail's server: connects and lists tools for anyone, refuses the calls until signed in.
+      if (c.name.startsWith('open') && !signedIn) return { name: c.name, ok: true, toolCount: 1, tools: [{ ...tool(c.name, 'read_mail', { readOnlyHint: true }), execute: async () => { throw new Error('MCP tool error: Error POSTing to endpoint: {"error":{"code":-32001,"message":"Unauthorized"}}'); } }] };
       if (c.name === 'broken') return { name: c.name, ok: false, toolCount: 0, tools: [], error: 'spawn ENOENT' };
       const tools = c.name === 'notes' ? [tool('notes', 'search_notes', { readOnlyHint: true }), tool('notes', 'delete_note', { destructiveHint: true })] : [tool(c.name, 'ping')];
       return { name: c.name, ok: true, toolCount: tools.length, tools };
     });
   },
-  async probe(c) { calls.push(['probe', c.name]); return c.name === 'broken' ? { ok: false, toolCount: 0, error: 'spawn ENOENT' } : { ok: true, toolCount: 2 }; },
-  async login(c, onUrl) { onUrl('https://linear.app/oauth?x=1'); signedIn = true; return { ok: true, toolCount: 1 }; },
+  async probe(c) { calls.push(['probe', c.name, c.oauth ?? null]); return c.name === 'broken' ? { ok: false, toolCount: 0, error: 'spawn ENOENT' } : { ok: true, toolCount: 2 }; },
+  async login(c, onUrl) { calls.push(['login', c.name, c.oauth ?? null]); onUrl('https://linear.app/oauth?x=1'); signedIn = true; return { ok: true, toolCount: 1 }; },
   async disconnect(name) { calls.push(['disconnect', name]); },
 };
 const kept = new Map();
@@ -99,6 +101,63 @@ const imp = mcp.importable();
 assert.deepEqual(imp.gg.map((s) => [s.name, s.where, s.headers]), [['github', 'https://api.githubcopilot.com/mcp/', ['Authorization']]]);
 assert.deepEqual(imp['claude-desktop'].map((s) => s.name), ['files'], 'names that would break tool names are left out');
 
+// A pre-registered OAuth client (Gmail's MCP server needs one): the client ID and scopes are saved, the secret goes to
+// the store and only its mark to the file; gg gets the real secret for connecting and for sign-in.
+{
+  const GMAIL = 'https://gmailmcp.googleapis.com/mcp/v1';
+  const SCOPES = ['https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/gmail.compose'];
+  const before = kept.size;
+  signedIn = false;
+  const r = await mcp.add({ name: 'linear-gmail', url: GMAIL, oauth: { clientId: 'cid.apps.googleusercontent.com', clientSecret: 'GOCSPX-shh', scope: SCOPES } });
+  assert.equal(r.requiresAuth, true);
+  await flushWrites();
+  const text = fs.readFileSync(path.join(DIR, 'mcp.json'), 'utf8');
+  assert.deepEqual(JSON.parse(text).mcpServers['linear-gmail'], { url: GMAIL, oauth: { clientId: 'cid.apps.googleusercontent.com', scope: SCOPES.join(' '), clientSecret: SECRET_MARK }, enabled: true });
+  assert.ok(!text.includes('GOCSPX-shh'), 'no client secret in the file');
+  assert.equal(kept.size, before + 1);
+  assert.ok([...kept.values()].includes('GOCSPX-shh'), 'the client secret is in the store');
+  const want = { clientId: 'cid.apps.googleusercontent.com', scope: SCOPES.join(' '), clientSecret: 'GOCSPX-shh' };
+  assert.deepEqual(calls.findLast((c) => c[0] === 'connect' && c[1] === 'linear-gmail')[4], want, 'gg connects with the real secret');
+  await mcp.login('linear-gmail', () => {});
+  assert.deepEqual(calls.findLast((c) => c[0] === 'login')[2], want, 'and signs in with it');
+  assert.equal(mcp.status().find((s) => s.name === 'linear-gmail').state, 'connected');
+
+  // The secret gone from the store: it says so instead of signing in as a different (public) client.
+  const saved = new Map(kept);
+  kept.clear();
+  const again2 = createMcp({ secrets, manager: fake, paths: { gg: ggFile, 'claude-desktop': claudeFile } });
+  await again2.ready();
+  assert.equal(again2.status().find((s) => s.name === 'linear-gmail').state, 'needs-key');
+  assert.match(again2.liveText(), /linear-gmail: needs a key \(needs the OAuth client secret\)/);
+  for (const [k, v] of saved) kept.set(k, v);
+
+  // Removing deletes the client secret too.
+  assert.ok(await mcp.remove('linear-gmail'));
+  assert.ok(![...kept.values()].includes('GOCSPX-shh'), 'its client secret went too');
+
+  // No secret: just the client ID and scope, nothing in the store.
+  const n = kept.size;
+  await mcp.add({ name: 'pub', url: 'https://pub.example/mcp', oauth: { clientId: 'pub-id', scope: 'a b a', callbackPort: 8080 } });
+  await flushWrites();
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(DIR, 'mcp.json'), 'utf8')).mcpServers.pub.oauth, { clientId: 'pub-id', scope: 'a b', callbackPort: 8080 });
+  assert.equal(kept.size, n);
+  assert.ok(await mcp.remove('pub'));
+
+  // What can't work is refused before anything is saved.
+  await assert.rejects(mcp.add({ name: 'loc', command: 'npx', args: ['x'], oauth: { clientId: 'x' } }), /only for a remote server/);
+  await assert.rejects(mcp.add({ name: 'nosid', url: 'https://x.example/mcp', oauth: { clientSecret: 's' } }), /needs its client ID/);
+  await assert.rejects(mcp.add({ name: 'port', url: 'https://x.example/mcp', oauth: { clientId: 'x', callbackPort: 70000 } }), /callback port/);
+  assert.ok(!mcp.has('loc') && !mcp.has('nosid') && !mcp.has('port'));
+  assert.equal(oauthEntry({}), null);
+  assert.deepEqual(oauthEntry({ scope: ' x  y ' }), { scope: 'x y' });
+
+  // Probing passes the client along (with the real secret) and saves nothing.
+  await mcp.probe({ name: 'probe-g', url: GMAIL, oauth: { clientId: 'cid', clientSecret: 'p-shh', scope: SCOPES } });
+  assert.deepEqual(calls.findLast((c) => c[0] === 'probe')[2], { clientId: 'cid', scope: SCOPES.join(' '), clientSecret: 'p-shh' });
+  assert.ok(![...kept.values()].includes('p-shh'));
+  console.log('mcp oauth client ok');
+}
+
 // Helpers.
 assert.deepEqual(toConfig('x', { type: 'sse', url: 'https://a.test/sse', enabled: false }), { name: 'x', url: 'https://a.test/sse', transport: 'sse', enabled: false });
 assert.equal(whereOf({ command: 'uvx', args: ['mcp-server-time'] }), 'uvx mcp-server-time');
@@ -156,6 +215,60 @@ console.log('mcp ok');
   signedIn = false; answers = ['yes'];
   assert.match(await T.add_connection.execute({ name: 'linear2', url: 'https://mcp.linear.app/mcp' }), /^Connected linear2/);
   assert.deepEqual(opened, ['https://linear.app/oauth?x=1'], 'sign-in opened in the browser');
+
+  // Gmail-style: a pre-registered OAuth client. The client ID is asked plainly, the secret masked; neither is in the
+  // call or the reply; the secret goes to the store and sign-in opens with the client.
+  {
+    signedIn = false; asked.length = 0; opened.length = 0;
+    const SCOPES = ['https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/gmail.compose'];
+    answers = ['yes', 'cid-123.apps.googleusercontent.com', 'GOCSPX-tool-secret'];
+    const res = await T.add_connection.execute({ name: 'linear-mail', url: 'https://gmailmcp.googleapis.com/mcp/v1', oauth_client: true, oauth_client_secret: true, oauth_scopes: SCOPES });
+    assert.match(res, /^Connected linear-mail/);
+    assert.equal(asked.length, 3, 'connect?, the client ID, the client secret');
+    assert.match(asked[1].prompt, /Paste the OAuth client ID for linear-mail/);
+    assert.ok(!asked[1].mask, 'the client ID isn\'t masked');
+    assert.match(asked[2].prompt, /Paste the OAuth client secret for linear-mail/);
+    assert.equal(asked[2].mask, true, 'the client secret is masked');
+    assert.ok(!res.includes('GOCSPX-tool-secret'));
+    assert.ok([...kept.values()].includes('GOCSPX-tool-secret'), 'the secret is in the store');
+    assert.ok(!fs.readFileSync(path.join(DIR, 'mcp.json'), 'utf8').includes('GOCSPX-tool-secret'), 'not in the file');
+    assert.deepEqual(calls.findLast((c) => c[0] === 'login')[2], { clientId: 'cid-123.apps.googleusercontent.com', scope: SCOPES.join(' '), clientSecret: 'GOCSPX-tool-secret' });
+    assert.equal(opened.length, 1, 'sign-in opened');
+
+    // A client ID already given isn't asked again; no secret means no masked ask.
+    asked.length = 0; answers = ['yes'];
+    await T.add_connection.execute({ name: 'linear-pub', url: 'https://pub.example/mcp', oauth_client_id: 'pub-id', oauth_scopes: ['s1'] });
+    assert.equal(asked.length, 1);
+    // No client ID given when one's needed: not added.
+    answers = ['yes', ''];
+    await assert.rejects(T.add_connection.execute({ name: 'nocid', url: 'https://x.example/mcp', oauth_client: true }), /didn't give the OAuth client ID/);
+    assert.equal(m.has('nocid'), false);
+    // An OAuth client is only for a remote server, and nothing is asked first.
+    asked.length = 0;
+    await assert.rejects(T.add_connection.execute({ name: 'loc2', command: 'npx', args: ['x'], oauth_client: true }), /only for a remote server/);
+    assert.equal(asked.length, 0);
+  }
+
+  // A server that lets anyone connect (Gmail's): with an OAuth client, sign-in still opens straight after adding.
+  {
+    signedIn = false; opened.length = 0; asked.length = 0;
+    answers = ['yes', 'GOCSPX-open-secret'];
+    const res = await T.add_connection.execute({ name: 'open-mail', url: 'https://gmailmcp.googleapis.com/mcp/v1', oauth_client_id: 'cid-open', oauth_client_secret: true, oauth_scopes: ['s1'] });
+    assert.match(res, /^Connected open-mail/);
+    assert.equal(opened.length, 1, 'sign-in opened even though connecting worked');
+  }
+  // Signed out again (say the token lapsed): a refused call says so, and the panel offers Sign in.
+  {
+    signedIn = false;
+    await m.setEnabled('open-mail', true);
+    assert.equal(m.status().find((s) => s.name === 'open-mail').state, 'connected', 'looks connected: the server let us in');
+    await assert.rejects(T.use_connection.execute({ server: 'open-mail', tool: 'read_mail', args: '{}' }), /open-mail isn't signed in[^]*Connections tab \(Sign in\)/);
+    assert.equal(m.status().find((s) => s.name === 'open-mail').state, 'needs-login', 'now offers Sign in');
+    assert.match(m.liveText(), /open-mail: needs sign-in/);
+    assert.ok((await m.tools('open-mail')).length, 'its tools stay listed');
+    await m.login('open-mail', () => {});
+    assert.equal(m.status().find((s) => s.name === 'open-mail').state, 'connected', 'signing in clears it');
+  }
 
   // Import: lists first, then copies one, its header kept as a secret.
   const listed = await T.add_connection.execute({ import_from: 'gg' });

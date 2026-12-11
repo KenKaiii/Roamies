@@ -6,7 +6,11 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createWebFetchTool, createWebSearchTool, runSideWebSearch, runSideWebSearchViaClaudeCode } from '@kenkaiiii/ggcoder/web';
+// gg 7 dropped the light @kenkaiiii/ggcoder/web entry; gg-engine's root would bundle the whole TypeScript compiler
+// (about 13 MB), so these come from the same modules by path.
+import { createWebFetchTool } from '@kenkaiiii/gg-engine/internal/tools/web-fetch.js';
+import { createWebSearchTool } from '@kenkaiiii/gg-engine/internal/tools/web-search.js';
+import { runSideWebSearch, runSideWebSearchViaClaudeCode } from '@kenkaiiii/gg-engine/internal/tools/side-web-search.js';
 import { z } from 'zod';
 import { parseSipsSize, readProblem, rematch, sameBounds, shotFits, shotMap, shotProblem, shotUnits, snapRect, toScreen } from './pointing.mjs';
 import { ASK, BLOCK, checkDrawAction, checkFetch, checkOpen, checkRead, checkWrite, classifyCommand, isRiskyClick, isYes, riskyKind } from './safety.mjs';

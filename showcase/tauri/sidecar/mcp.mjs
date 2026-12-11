@@ -1,7 +1,8 @@
 // MCP connections: other apps and services the Roamie can use through their MCP servers (a remote address, or a
 // program on this computer). The list is ~/Roamies/Data/mcp.json in the Claude-compatible { mcpServers } shape; keys
-// and tokens in env or headers live in the secret store (secrets.mjs), never in the file. The client is gg's
-// (@kenkaiiii/ggcoder/mcp), which also screens tool descriptions (McpToolGuard) and handles OAuth sign-in.
+// and tokens in env or headers, and a pre-registered OAuth client's secret, live in the secret store (secrets.mjs),
+// never in the file. The client is gg's
+// (@kenkaiiii/gg-engine), which also screens tool descriptions (McpToolGuard) and handles OAuth sign-in.
 // Every call still goes through safety.mjs (checkMcpServer to add, checkMcpCall to use) in tools.mjs.
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
@@ -22,13 +23,25 @@ export function importPaths({ home = os.homedir(), platform = process.platform, 
   return { gg: path.join(home, '.gg', 'mcp.json'), 'claude-desktop': claude };
 }
 
+/** The oauth block to save for a pre-registered OAuth client (Gmail's MCP server needs one): { clientId, scope,
+ *  callbackPort } as given, the secret only as SECRET_MARK. scope: a space-separated string or a list. Throws on
+ *  anything that can't work, so nothing half-made is saved. */
+export function oauthEntry({ clientId, clientSecret, scope, callbackPort } = {}) {
+  const id = String(clientId ?? '').trim();
+  const scopes = (Array.isArray(scope) ? scope : String(scope ?? '').split(/\s+/)).map((x) => String(x).trim()).filter(Boolean);
+  if (clientSecret && !id) throw new Error('A client secret needs its client ID.');
+  if (callbackPort != null && !(Number.isInteger(callbackPort) && callbackPort >= 1 && callbackPort <= 65535)) throw new Error('The callback port must be a whole number from 1 to 65535.');
+  const o = { ...(id ? { clientId: id } : {}), ...(scopes.length ? { scope: [...new Set(scopes)].join(' ') } : {}), ...(callbackPort != null ? { callbackPort } : {}), ...(clientSecret ? { clientSecret: SECRET_MARK } : {}) };
+  return Object.keys(o).length ? o : null;
+}
+
 /** A stored entry → gg's server config (secrets not filled in yet). */
 export function toConfig(name, e = {}) {
   const transport = e.type === 'sse' ? 'sse' : e.type === 'http' || e.type === 'streamable-http' ? 'http' : undefined;
   return {
     name, ...(e.url ? { url: e.url } : {}), ...(e.command ? { command: e.command, args: Array.isArray(e.args) ? e.args.map(String) : [] } : {}),
     ...(e.env ? { env: { ...e.env } } : {}), ...(e.headers ? { headers: { ...e.headers } } : {}), ...(transport ? { transport } : {}),
-    ...(e.oauth ? { oauth: e.oauth } : {}), enabled: e.enabled !== false,
+    ...(e.oauth ? { oauth: { ...e.oauth } } : {}), enabled: e.enabled !== false,
   };
 }
 
@@ -44,6 +57,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   const write = (j) => writeJson(file, j, { backup: true });
   const secretName = (server, key) => `mcp-${createHash('sha256').update(`${server}\0${key}`).digest('hex').slice(0, 16)}`;
 
+  const OAUTH_SECRET = 'oauth:clientSecret';
   // The entry with its kept secrets filled in; `missing` names the ones the store doesn't have.
   async function resolved(name, entry) {
     const cfg = toConfig(name, entry), missing = [];
@@ -54,8 +68,17 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
         if (s) cfg[field][k] = s; else missing.push(k);
       }
     }
+    if (cfg.oauth?.clientSecret === SECRET_MARK) {
+      const s = await secrets.get(secretName(name, OAUTH_SECRET)).catch(() => null);
+      if (s) cfg.oauth.clientSecret = s; else { delete cfg.oauth.clientSecret; missing.push('the OAuth client secret'); }
+    }
     return { cfg, missing };
   }
+  // Every secret-store name an entry uses.
+  const keptSecrets = (name, e) => [
+    ...['env', 'headers'].flatMap((field) => Object.entries(e[field] ?? {}).filter(([, v]) => v === SECRET_MARK).map(([k]) => secretName(name, `${field}:${k}`))),
+    ...(e.oauth?.clientSecret === SECRET_MARK ? [secretName(name, OAUTH_SECRET)] : []),
+  ];
   async function connect(name, entry) {
     const m = await getManager();
     if (live.has(name)) await m.disconnect(name).catch(() => {});
@@ -76,20 +99,28 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     return started;
   }
 
-  /** Checks a new server works (and lists its tools) without keeping it: { ok, toolCount, error, requiresAuth }. */
-  async function probe({ name, command, args, url, env = {}, headers = {} }) {
+  /** Checks a new server works (and lists its tools) without keeping it: { ok, toolCount, error, requiresAuth }.
+   *  oauth: a pre-registered client, as for add (its secret as the real value here; nothing is saved). */
+  async function probe({ name, command, args, url, env = {}, headers = {}, oauth }) {
     const v = checkMcpServer({ name, command, args, url });
     if (v.level === BLOCK) throw new Error(v.reason);
+    const o = oauth && url ? oauthEntry(oauth) : null;
+    if (o?.clientSecret) o.clientSecret = String(oauth.clientSecret);
     const m = await getManager();
-    const r = await m.probe(toConfig(name, { command, args, url, env, headers }));
+    const r = await m.probe(toConfig(name, { command, args, url, env, headers, ...(o ? { oauth: o } : {}) }));
     return { ok: !!r.ok, toolCount: r.toolCount ?? 0, error: r.error ?? null, requiresAuth: !!r.requiresAuth };
   }
 
-  /** Saves a server (its secret values to the store) and connects it. secretEnv / secretHeaders: values to keep secret. */
-  async function add({ name, command, args = [], url, env = {}, headers = {}, secretEnv = {}, secretHeaders = {}, transport }) {
+  /** Saves a server (its secret values to the store) and connects it. secretEnv / secretHeaders: values to keep secret.
+   *  oauth: a pre-registered OAuth client for a remote server, { clientId, clientSecret, scope, callbackPort }; the
+   *  secret goes to the store and the file only marks it. */
+  async function add({ name, command, args = [], url, env = {}, headers = {}, secretEnv = {}, secretHeaders = {}, transport, oauth }) {
     const v = checkMcpServer({ name, command, args, url });
     if (v.level === BLOCK) throw new Error(v.reason);
-    const entry = { ...(url ? { url, ...(transport ? { type: transport } : {}) } : { command, args: args.map(String) }), enabled: true };
+    if (oauth && !url) throw new Error('An OAuth client is only for a remote server (a url).');
+    const o = oauth ? oauthEntry(oauth) : null;
+    const entry = { ...(url ? { url, ...(transport ? { type: transport } : {}) } : { command, args: args.map(String) }), ...(o ? { oauth: o } : {}), enabled: true };
+    if (o?.clientSecret) await secrets.set(secretName(name, OAUTH_SECRET), String(oauth.clientSecret));
     const e = { ...env }, h = { ...headers };
     for (const [k, val] of Object.entries(secretEnv)) { await secrets.set(secretName(name, `env:${k}`), String(val)); e[k] = SECRET_MARK; }
     for (const [k, val] of Object.entries(secretHeaders)) { await secrets.set(secretName(name, `headers:${k}`), String(val)); h[k] = SECRET_MARK; }
@@ -107,7 +138,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     if (!e) return false;
     if (mgr) await mgr.disconnect(name).catch(() => {});
     live.delete(name);
-    for (const field of ['env', 'headers']) for (const [k, v] of Object.entries(e[field] ?? {})) if (v === SECRET_MARK) await secrets.delete(secretName(name, `${field}:${k}`)).catch(() => {});
+    for (const k of keptSecrets(name, e)) await secrets.delete(k).catch(() => {});
     delete j.mcpServers[name];
     await write(j);
     return true;
@@ -138,7 +169,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   function status() {
     return Object.entries(read().mcpServers).map(([name, e]) => {
       const l = live.get(name), on = e.enabled !== false;
-      const state = !on ? 'off' : !l ? (started ? 'connecting' : 'idle') : l.ok ? 'connected' : l.needsKey ? 'needs-key' : l.requiresAuth ? 'needs-login' : 'error';
+      const state = !on ? 'off' : !l ? (started ? 'connecting' : 'idle') : l.ok && !l.requiresAuth ? 'connected' : l.needsKey ? 'needs-key' : l.requiresAuth ? 'needs-login' : 'error';
       return { name, remote: !!e.url, where: whereOf(e), enabled: on, state, toolCount: l?.ok ? l.tools.length : 0, error: l && !l.ok ? l.error : null };
     });
   }
@@ -168,6 +199,13 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     return t;
   }
 
+  /** A tool call was refused for want of a sign-in. Some servers (Gmail's) let anyone connect and list tools and only
+   *  refuse the calls, so this is how the panel learns to offer Sign in. Its tools stay listed; signing in reconnects. */
+  function needsLogin(server) {
+    const l = live.get(server);
+    if (l) l.requiresAuth = true;
+  }
+
   /** Servers in GG Coder's or Claude Desktop's list: { from: [{ name, where }] } for the files that exist. */
   function importable() {
     const out = {};
@@ -178,12 +216,13 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     return out;
   }
 
-  return { ready, probe, add, remove, setEnabled, login, status, liveText, tools, tool, importable, has: (name) => !!read().mcpServers[name], dispose: async () => { await mgr?.dispose?.().catch(() => {}); } };
+  return { ready, probe, add, remove, setEnabled, login, needsLogin, status, liveText, tools, tool, importable, has: (name) => !!read().mcpServers[name], dispose: async () => { await mgr?.dispose?.().catch(() => {}); } };
 }
 
 // gg's client, loaded only when a connection is first needed.
 async function defaultManager() {
-  const { MCPClientManager } = await import('@kenkaiiii/ggcoder/mcp');
+  // By path, not gg-engine's root, for the same reason as the web tools in tools.mjs (a much smaller bundle).
+  const { MCPClientManager } = await import('@kenkaiiii/gg-engine/internal/core/mcp/index.js');
   return new MCPClientManager();
 }
 
@@ -191,6 +230,8 @@ async function defaultManager() {
 // A fixed set (never one tool per server), so the tool list, and with it the prompt cache and the Claude Code
 // bridge, stays the same whatever is connected. ask: the input bubble (the chat input); keys typed there go
 // straight to the secret store and never into the conversation.
+// How a refused sign-in reads in a tool error, from gg or the server (HTTP 401, the SDK's Unauthorized, Google's text).
+const UNAUTHORIZED = /unauthori[sz]ed|\b401\b|missing required authentication|invalid[_ ]token|requires login/i;
 const clipText = (s, n) => (s.length > n ? `${s.slice(0, n)}…` : s);
 export function createMcpTools({ mcp, ask, isYes, allowActions = () => true, skipAllow = () => false, trusted = () => false, openUrl = () => {}, userName = 'the user', keyStore = 'secret store', checkCall }) {
   const confirm = async (question, ctx, always = false) => {
@@ -202,18 +243,26 @@ export function createMcpTools({ mcp, ask, isYes, allowActions = () => true, ski
     if (!String(v ?? '').trim()) throw new Error(`${userName} didn't give the ${label}, so ${server} wasn't added. Ask if they want to try again.`);
     return String(v).trim();
   };
+  const askOAuth = async (label, server, ctx, mask) => {
+    const v = await ask({ prompt: `Paste the ${label} for ${server}${mask ? ` (kept in your ${keyStore}, never in the chat)` : ''}`, placeholder: label, ...(mask ? { mask: true } : {}) }, ctx?.signal);
+    if (!String(v ?? '').trim()) throw new Error(`${userName} didn't give the ${label}, so ${server} wasn't added. Ask if they want to try again.`);
+    return String(v).trim();
+  };
   const SOURCES = { gg: 'GG Coder', 'claude-desktop': 'Claude Desktop' };
   return [
     {
       name: 'add_connection',
-      description: `Connect an app or service through its MCP server when ${userName} asks ("connect my Linear"). First search the web for "<service> MCP server", prefer the service's own remote https address over a package run here, and follow its docs. name: a short id (letters, digits, - or _). url for a remote server, or command + args for a local one (npx -y @scope/server, uvx, docker). env_keys: keys it needs as environment variables (NOTION_TOKEN); header_keys: headers it needs (Authorization, with bearer: true for "Bearer <key>"). Never ask for a key in your reply or put one in the call: this tool asks ${userName} for each and keeps it safe. It asks before connecting, shows the exact command or address, tests it and opens a browser sign-in if needed. import_from: "gg" or "claude-desktop" lists the servers saved there (no name); with name, copies that one.`,
+      description: `Connect an app or service through its MCP server when ${userName} asks ("connect my Linear"). First search the web for "<service> MCP server", prefer the service's own remote https address over a package run here, and follow its docs. name: a short id (letters, digits, - or _). url for a remote server, or command + args for a local one (npx -y @scope/server, uvx, docker). env_keys: keys it needs as environment variables (NOTION_TOKEN); header_keys: headers it needs (Authorization, with bearer: true for "Bearer <key>"). A remote server that needs ${userName}'s own pre-registered OAuth client (Gmail's https://gmailmcp.googleapis.com/mcp/v1 does: an OAuth client from Google Cloud with the scopes https://www.googleapis.com/auth/gmail.readonly and https://www.googleapis.com/auth/gmail.compose): oauth_client: true, oauth_scopes: the scopes, oauth_client_id if ${userName} already gave it, oauth_client_secret: true if the client has a secret, oauth_callback_port only if its redirect needs a set port. Never ask for a key in your reply or put one in the call (a client secret is a key too): this tool asks ${userName} for each and keeps it safe. It asks before connecting, shows the exact command or address, tests it and opens a browser sign-in if needed. import_from: "gg" or "claude-desktop" lists the servers saved there (no name); with name, copies that one.`,
       parameters: z.object({
         name: z.string().max(32).optional(), url: z.string().max(500).optional(), command: z.string().max(200).optional(), args: z.array(z.string().max(500)).max(30).optional(),
         env_keys: z.array(z.string().max(60)).max(8).optional(), header_keys: z.array(z.string().max(60)).max(4).optional(), bearer: z.boolean().optional(),
         import_from: z.enum(['gg', 'claude-desktop']).optional(),
+        oauth_client: z.boolean().optional(), oauth_client_id: z.string().max(300).optional(), oauth_client_secret: z.boolean().optional(),
+        oauth_scopes: z.array(z.string().max(300)).max(20).optional(), oauth_callback_port: z.number().int().min(1).max(65535).optional(),
       }),
       timeoutMs: 6 * 60_000, executionMode: 'sequential',
-      execute: async ({ name, url, command, args = [], env_keys: envKeys = [], header_keys: headerKeys = [], bearer = false, import_from: from }, ctx) => {
+      execute: async ({ name, url, command, args = [], env_keys: envKeys = [], header_keys: headerKeys = [], bearer = false, import_from: from,
+        oauth_client: oauthClient = false, oauth_client_id: clientIdIn, oauth_client_secret: wantsSecret = false, oauth_scopes: scopes = [], oauth_callback_port: callbackPort }, ctx) => {
         const secretEnv = {}, secretHeaders = {};
         if (from) {
           const list = mcp.importable()[from];
@@ -230,15 +279,26 @@ export function createMcpTools({ mcp, ask, isYes, allowActions = () => true, ski
         if (mcp.has(name)) throw new Error(`There's already a connection called ${name}. Remove it first, or pick another name.`);
         const v = checkMcpServer({ name, command, args, url });
         if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason}`);
+        const usesOAuth = oauthClient || !!clientIdIn || wantsSecret || scopes.length > 0 || callbackPort != null;
+        if (usesOAuth && !url) throw new Error('An OAuth client is only for a remote server: give its https url.');
         if (command && !allowActions()) throw new Error(`A server that runs on this computer is a command, and commands are switched off. Tell ${userName} to turn on "Allow File Edits & Commands" if they want it, or use the service's remote address if it has one.`);
         // Always asked, even with Allow prompts skipped: a server runs code or reaches a service for them from now on.
         if (!(await confirm(`Connect ${name}? ${v.reason}`, ctx, true))) throw new Error(`${userName} said no, so ${name} wasn't added.`);
         for (const k of envKeys) if (!(k in secretEnv)) secretEnv[k] = await askKey(k, name, ctx);
         for (const k of headerKeys) if (!(k in secretHeaders)) { const key = await askKey(k === 'Authorization' ? 'key or token' : k, name, ctx); secretHeaders[k] = bearer && !/^bearer\s/i.test(key) ? `Bearer ${key}` : key; }
-        const p = await mcp.probe({ name, command, args, url, env: secretEnv, headers: secretHeaders });
+        let oauth;
+        if (usesOAuth) {
+          // The client ID isn't a secret, but it's asked like one so it needn't be typed into the chat.
+          const clientId = String(clientIdIn ?? '').trim() || ((oauthClient || wantsSecret) ? await askOAuth('OAuth client ID', name, ctx, false) : '');
+          const clientSecret = wantsSecret ? await askOAuth('OAuth client secret', name, ctx, true) : undefined;
+          oauth = { clientId, clientSecret, scope: scopes, ...(callbackPort != null ? { callbackPort } : {}) };
+        }
+        const p = await mcp.probe({ name, command, args, url, env: secretEnv, headers: secretHeaders, oauth });
         if (!p.ok && !p.requiresAuth) throw new Error(`Couldn't connect to ${name}: ${p.error ?? 'no answer'}. Nothing was saved. Check the server's docs (the command, the address, which keys it needs) and try again, or tell ${userName} what went wrong.`);
-        let r = await mcp.add({ name, command, args, url, secretEnv, secretHeaders });
-        if (r?.requiresAuth) {
+        let r = await mcp.add({ name, command, args, url, secretEnv, secretHeaders, oauth });
+        // With an OAuth client, sign in even when connecting worked: some servers (Gmail's) let anyone connect and list
+        // tools and only refuse the calls.
+        if (r?.requiresAuth || (oauth && r?.ok)) {
           r = await mcp.login(name, (u) => openUrl(u)).catch((e) => { throw new Error(`${name} is saved, but its sign-in didn't finish (${e.message}). ${userName} can sign in on the Abilities page's Connections tab.`); });
         }
         if (!r?.ok) throw new Error(`${name} is saved but not working yet: ${r?.error ?? 'unknown'}.`);
@@ -280,7 +340,13 @@ export function createMcpTools({ mcp, ask, isYes, allowActions = () => true, ski
         if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason}`);
         // Always allow covers a connection's ordinary tools; the ones that delete, send or pay (v.always) still ask.
         if (v.level !== 'safe' && !(trusted(server) && !v.always) && !(await confirm(`${server}: ${tool} ${clipText(JSON.stringify(parsed), 160)}`, ctx, v.always))) throw new Error(`${userName} said no, so ${tool} wasn't run.`);
-        return t.execute(parsed, ctx);
+        try {
+          return await t.execute(parsed, ctx);
+        } catch (e) {
+          if (!UNAUTHORIZED.test(String(e?.message ?? e))) throw e;
+          mcp.needsLogin?.(server);
+          throw new Error(`${server} isn't signed in, so ${tool} was refused. ${userName} can sign in on the Abilities page's Connections tab (Sign in).`);
+        }
       },
     },
   ];
