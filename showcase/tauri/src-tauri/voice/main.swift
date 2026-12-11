@@ -492,7 +492,34 @@ final class AutoGain {
 // The name can be the user's own ("Hey Jarvis"); the greeting stays, so the name alone in a sentence never wakes it.
 enum WakeWord {
     static let greetings: Set<String> = ["hey", "hi", "hay", "heya", "hiya"]
+    // Normal also takes these as the greeting ("Okay Jarvis", "Hello Roamies"); Easy adds what the recogniser writes for
+    // a quick "Hey" ("A Jarvis") and a casual "Yo".
+    static let moreGreetings: Set<String> = ["hello", "okay", "ok"]
+    static let easyGreetings: Set<String> = ["a", "yo", "hej"]
     static let defaultNames = ["roamies", "roamie"]
+
+    /// How easily the phrase wakes Roamies (the panel's Wake word sensitivity; voice-win/src/wake.rs has the same rules).
+    /// Strict: "Hey" or "Hi" and the name as heard, said first. Normal: the rules this always had, plus "Hello" and
+    /// "Okay". Easy: the name alone at the start ("Jarvis, open Mail"), sound-alike mishearings ("Charvis"), more
+    /// greetings, and the phrase after a few stray words. Easier also wakes by mistake more often.
+    enum Level: String { case strict, normal, easy }
+    // Set and read on the main thread.
+    static var level = Level.normal
+
+    static func greeting(_ w: String) -> Bool {
+        switch level {
+        case .strict: return w == "hey" || w == "hi"
+        case .normal: return greetings.contains(w) || moreGreetings.contains(w)
+        case .easy: return greetings.contains(w) || moreGreetings.contains(w) || easyGreetings.contains(w)
+        }
+    }
+
+    /// Letters that sound alike at the start of a name, so Easy takes "Charvis" or "Gervis" for Jarvis.
+    static let sounds = ["jgc", "ckq", "szc", "fv", "td", "bp"]
+    static func soundsAlike(_ a: Character, _ b: Character) -> Bool { a == b || sounds.contains { $0.contains(a) && $0.contains(b) } }
+
+    /// How many stray words ("um", "okay", a cough heard as "the") may come before the greeting.
+    static var strays: Int { level == .strict ? 0 : level == .normal ? 2 : 4 }
     // Set and read on the main thread.
     private(set) static var names = defaultNames
     /// The chosen name as a word for the recogniser's hints ("Jarvis"); nil for Roamies.
@@ -511,17 +538,22 @@ enum WakeWord {
     }
 
     /// Whether a heard word (within the allowed edits) is shaped like the name. Roamies keeps its own tuned rule.
-    static func plausible(_ heard: String) -> Bool {
+    static func plausible(_ heard: String, at given: Level? = nil) -> Bool {
+        let l = given ?? WakeWord.level
         guard custom != nil, let n = names.first else { return heard.hasPrefix("r") && heard.contains("m") && heard.count >= 5 }
-        return heard.first == n.first && heard.count >= n.count - 1
+        let first: Bool
+        if l == .easy, let h = heard.first, let f = n.first { first = soundsAlike(h, f) } else { first = heard.first == n.first }
+        return first && heard.count >= n.count - 1
     }
 
     /// Edits allowed for the next word, and one fewer for two words joined ("Roam ies"). A short name of the user's own
     /// must be heard exactly ("Nova" mustn't take "Nora"); 6 or 7 letters allow one edit, longer ones two.
-    static var allowedEdits: Int {
-        guard custom != nil else { return 2 }
+    /// Strict allows one fewer (never below none), Easy one more.
+    static var allowedEdits: Int { allowance(at: level) }
+    static func allowance(at l: Level) -> Int {
         let n = names.first?.count ?? 0
-        return n >= 8 ? 2 : n >= 6 ? 1 : 0
+        let normal = custom == nil ? 2 : n >= 8 ? 2 : n >= 6 ? 1 : 0
+        return l == .strict ? max(0, normal - 1) : l == .normal ? normal : normal + 1
     }
 
     /// What was said after the phrase ("" if nothing yet), or nil when the phrase isn't there.
@@ -541,10 +573,10 @@ enum WakeWord {
     static func scan(_ text: String) -> (rest: String?, distance: Int?, miss: String?) {
         let words = tokens(text)
         var closest: Int?, late = false
-        for (i, w) in words.enumerated() where greetings.contains(w.word) && i + 1 < words.count {
+        for (i, w) in words.enumerated() where greeting(w.word) && i + 1 < words.count {
             let before = text[(i == 0 ? text.startIndex : words[i - 1].range.upperBound) ..< w.range.lowerBound]
-            // Up to two stray words may come first ("um", "okay", a cough heard as "the"); live text rarely has a full stop.
-            let atStart = i <= 2 || before.contains(where: { ".?!".contains($0) })
+            // A few stray words may come first (strays); live text rarely has a full stop.
+            let atStart = i <= strays || before.contains(where: { ".?!".contains($0) })
             // Only spaces or a comma between greeting and name ("Hey, Roamies").
             guard text[w.range.upperBound ..< words[i + 1].range.lowerBound].allSatisfy({ $0 == " " || $0 == "," }) else { continue }
             var candidates = [(words[i + 1].word, words[i + 1].range.upperBound, allowedEdits)]
@@ -558,6 +590,15 @@ enum WakeWord {
                     let rest = text[end...].drop(while: { !$0.isLetter && !$0.isNumber })
                     return (String(rest).trimmingCharacters(in: .whitespacesAndNewlines), d, nil)
                 }
+            }
+        }
+        // Easy: the name on its own, first thing said ("Jarvis, open Mail"), heard as closely as Normal asks of it after
+        // a greeting. Not after other words, so talking about Jarvis doesn't wake it.
+        if level == .easy, let first = words.first {
+            let d = distance(first.word)
+            if d <= allowance(at: .normal) && plausible(first.word, at: .normal) {
+                let rest = text[first.range.upperBound...].drop(while: { !$0.isLetter && !$0.isNumber })
+                return (String(rest).trimmingCharacters(in: .whitespacesAndNewlines), d, nil)
             }
         }
         if late { return (nil, closest, "the phrase came after other words") }
@@ -1362,6 +1403,53 @@ if args.contains("--test-wake") {
     named(true, "")
     check("Hey Roamies, open Mail", "open Mail")
     check("Hey Jarvis", nil)
+    // Sensitivity (the same cases as voice-win/src/wake.rs).
+    check("Okay Roamies, open Mail", "open Mail")
+    check("Hello Roamies", "")
+    check("A Roamies", nil)
+    check("Roamies, open Mail", nil)
+    WakeWord.level = .strict
+    check("Hey Roamies, open Mail", "open Mail")
+    check("Hey Romies", "")
+    check("Hey Roomies", "")
+    check("Hey Romis", nil) // two letters off
+    check("Um hey Roamies", nil)
+    check("Okay Roamies", nil)
+    check("That's it. Hey Roamies, open Mail", "open Mail")
+    named(true, "Jarvis")
+    check("Hey Jarvis", "")
+    check("Hey Jervis", nil)
+    WakeWord.level = .easy
+    check("Hey Jarvis", "")
+    check("Jarvis, open Mail", "open Mail")
+    check("Jarvis what time is it", "what time is it")
+    check("Jervis, open Notes", "open Notes")
+    check("A Jarvis, open Mail", "open Mail")
+    check("Yo Jarvis", "")
+    check("Okay Jarvis what's up", "what's up")
+    check("Hey Charvis", "")
+    check("Hey Javis, hello", "hello")
+    check("Hey Gervis", "")
+    check("So um yeah okay hey Jarvis", "")
+    check("Hey Service", nil)
+    check("Hey Roamies", nil)
+    check("I was talking to Jarvis", nil)
+    check("The weather is nice", nil)
+    check("Hey there", nil)
+    check("", nil)
+    named(true, "")
+    check("Roamies, open Mail", "open Mail")
+    check("Hey Romy's", "")
+    check("Hey Roamies", "")
+    check("Romies what time is it", "what time is it")
+    check("Hey Robbie", nil)
+    check("Rooms are ready", nil)
+    named(true, "Nova")
+    check("Nova, play music", "play music")
+    check("Hey Nora", "") // the price of Easy: one letter off counts after a greeting
+    check("Nora, play music", nil) // but not for the name alone
+    WakeWord.level = .normal
+    named(true, "")
     exit(bad == 0 ? 0 : 1)
 }
 // --test-snap checks which drawn paths count as a circled area; exits 1 on a failure.
@@ -1581,6 +1669,10 @@ Thread.detachNewThread {
         case "wake_name":
             let word = msg["word"] as? String ?? ""
             DispatchQueue.main.async { log(WakeWord.setName(word) ? "wake name: \(WakeWord.custom == nil ? "Roamies" : "custom")" : "wake name refused") }
+        // How easily the phrase wakes it: "strict", "normal" or "easy" (WakeWord.Level).
+        case "wake_level":
+            let level = WakeWord.Level(rawValue: msg["level"] as? String ?? "") ?? .normal
+            DispatchQueue.main.async { WakeWord.level = level; log("wake sensitivity: \(level.rawValue)") }
         // Roamies is answering or speaking: don't listen for the phrase (it mustn't wake itself).
         case "wake_hold": let on = msg["on"] as? Bool == true; DispatchQueue.main.async { voice.wakeHold = on }
         case "mute": if let on = msg["on"] as? Bool { DispatchQueue.main.async { OutputMute.enabled = on; if !on { OutputMute.end() } } }

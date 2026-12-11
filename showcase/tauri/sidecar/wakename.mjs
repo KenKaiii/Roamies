@@ -20,3 +20,13 @@ export function cleanWakeName(raw) {
 }
 
 export const wakeName = (config) => config?.wakeName || DEFAULT_WAKE_NAME;
+
+// How easily the phrase wakes Roamies (the voice helpers' WakeWord.Level, voice-win/src/wake.rs Level).
+export const WAKE_LEVELS = ['strict', 'normal', 'easy'];
+export const wakeLevel = (config) => (WAKE_LEVELS.includes(config?.wakeLevel) ? config.wakeLevel : 'normal');
+/** The panel's words for each level: what wakes it. */
+export const WAKE_LEVEL_HINT = {
+  strict: (n) => `Only “Hey ${n}”, said first. Fewest mistakes.`,
+  normal: (n) => `“Hey ${n}”, “Okay ${n}”, and near-misses of the name.`,
+  easy: (n) => `Also just “${n}, …”, sound-alikes, and a few words before it. Wakes by mistake more often.`,
+};

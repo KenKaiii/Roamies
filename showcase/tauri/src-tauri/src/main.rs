@@ -2170,6 +2170,9 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
                 to_voice(app, &json!({ "cmd": "wake", "on": wake }));
                 let name = msg.get("wakeName").and_then(Value::as_str).unwrap_or("");
                 to_voice(app, &json!({ "cmd": "wake_name", "word": name }));
+                // How easily the phrase wakes it: "strict", "normal" or "easy" (the panel's Wake word sensitivity).
+                let level = msg.get("wakeLevel").and_then(Value::as_str).unwrap_or("normal");
+                to_voice(app, &json!({ "cmd": "wake_level", "level": level }));
                 // The language takes are recognised in ("auto": the Mac's own language list). macOS helper only.
                 let lang = msg.get("lang").and_then(Value::as_str).unwrap_or("auto");
                 to_voice(app, &json!({ "cmd": "lang", "id": lang }));
