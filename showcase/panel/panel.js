@@ -762,16 +762,32 @@
         c.value ? effortRow(`sub_${c.id}`, c.value) : null)) : null);
   }
   // A local server: connected (a lit dot) or not, its address if it was added, and why its models aren't in the
-  // Model menu (not running, or none can see images). Ollama and LM Studio disconnect; added ones are removed.
+  // Model menu (not running, or none can see images). Ollama and LM Studio disconnect; added ones are removed. An
+  // added one that's connected also takes the names of models it serves but doesn't list (Add model).
   function serverRow(x) {
     const remove = armed(x.custom ? 'Remove' : 'Disconnect', 'Confirm', `local:remove:${x.id}`, `local:remove:${x.id}`, `${x.custom ? 'Remove' : 'Disconnect'} ${x.label}`);
-    return el('li', { className: 'acct' },
+    const mk = `models-${x.id}`, typing = ui.key === mk, added = x.models?.length;
+    const models = x.custom && x.on ? link(typing ? 'Cancel' : added ? 'Change models' : 'Add model', () => toggleKey(mk),
+      { k: `addkey:${mk}`, aria: typing ? `Cancel adding models to ${x.label}` : `${added ? 'Change the models added to' : 'Add a model to'} ${x.label}` }) : null;
+    return el('li', { className: `acct${typing ? ' open' : ''}` },
       el('div', { className: 'setting' },
         // An added server's address is in its name's tooltip, so every row stays one line.
         el('span', { className: 'acct-name' }, el('span', { className: 'acct-label', 'data-tip': x.baseUrl ?? null, tabIndex: x.baseUrl ? 0 : null, 'aria-describedby': x.baseUrl ? `addr-${x.id}` : null }, x.label, x.baseUrl ? el('span', { className: 'sr-only', id: `addr-${x.id}`, textContent: x.baseUrl }) : null),
           x.on ? el('span', { className: 'led on', role: 'img', 'aria-label': 'Connected', 'data-tip': 'Connected' }) : null),
-        el('span', { className: 'row-btns' }, x.on ? remove : x.custom ? el('span', { className: 'links' }, connect(x), remove) : connect(x))),
-      x.note ? el('p', { className: 'empty note', textContent: x.note }) : null);
+        el('span', { className: 'row-btns' }, models ? el('span', { className: 'links' }, models, typing ? null : remove) : x.on ? remove : x.custom ? el('span', { className: 'links' }, connect(x), remove) : connect(x))),
+      x.note ? el('p', { className: 'empty note', textContent: x.note }) : null,
+      typing ? modelsForm(x, mk) : null);
+  }
+  // The models a server serves but leaves out of its list (#273), by name, separated by commas. Saving replaces the
+  // ones added before; saving it empty takes them out. They show in the Model menu with its other models.
+  function modelsForm(x, mk) {
+    const input = el('input', { type: 'text', id: `key-${mk}`, value: (x.models ?? []).join(', '), autocomplete: 'off', spellcheck: false, maxLength: 2000,
+      placeholder: 'Model name, like glm-4.5-flash', 'aria-label': `Models ${x.label} serves but doesn't list` });
+    const save = () => { send({ type: 'panel_local_models', id: x.id, models: input.value.trim() }); closeKey(); };
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') save(); else if (e.key === 'Escape') { e.stopPropagation(); closeKey(); } });
+    return el('div', { className: 'addserver', 'data-anim': `key-${mk}` },
+      el('div', { className: 'keyform' }, el('span', { className: 'px field' }, input), btn('Save', save, { k: `save:${mk}` })),
+      el('p', { className: 'why wrap', textContent: `For models ${x.label} serves but doesn't list. Separate them with commas.` }));
   }
   // Any other OpenAI-compatible server (llama.cpp, vLLM, oMLX…): a name, its address, a key if it needs one, and
   // whether its models can see images (most servers don't say). Saved once it answers; the sidecar says if it didn't.
@@ -1447,7 +1463,7 @@
       localServers: [
         { id: 'ollama', label: 'Ollama', custom: false, baseUrl: null, on: q.has('local'), note: '' },
         { id: 'lmstudio', label: 'LM Studio', custom: false, baseUrl: null, on: q.has('local'), note: q.has('local') ? "LM Studio isn't running." : '' },
-        ...(q.has('local') ? [{ id: 'gpu-box', label: 'GPU box', custom: true, baseUrl: 'http://192.168.1.40:8000/v1', on: true, note: q.has('effort') ? '' : 'None marked as seeing images. Re-add to change.' }] : []),
+        ...(q.has('local') ? [{ id: 'gpu-box', label: 'GPU box', custom: true, baseUrl: 'http://192.168.1.40:8000/v1', on: true, models: [], note: q.has('effort') ? '' : 'None marked as seeing images. Re-add to change.' }] : []),
       ],
       loggingIn: null,
       recent: [
@@ -1554,6 +1570,13 @@
       }
       // A look change comes back as new state, as from the sidecar, so the Roamie's reaction can be seen.
       if (args.msg?.type === 'copy_problem') setTimeout(() => window.__panel({ kind: 'copied', which: 'problem', ok: q.get('copy') !== 'fail' }), 150);
+      // Models typed for an added server join the menu as text-only ones (its models aren't marked as seeing images).
+      if (args.msg?.type === 'panel_local_models') {
+        const x = s.localServers.find((v) => v.id === args.msg.id), lp = s.providers.find((v) => v.id === 'local');
+        x.models = [...new Set(args.msg.models.split(/[\s,]+/).filter(Boolean))];
+        lp.textModels = [...lp.textModels.filter((m) => !m.id.startsWith(`local/${x.id}/`)), ...x.models.map((raw) => ({ id: `local/${x.id}/${raw}`, name: `${raw} (${x.label})`, levels: [] }))];
+        setTimeout(() => { window.__panel({ kind: 'state', state: s }); window.__panel({ kind: 'note', text: x.models.length ? `Saved ${x.models.join(', ')}.` : `Took out the models you added to ${x.label}.` }); }, 120);
+      }
       const id = args.msg?.id ?? '';
       if (id.startsWith('size:')) { s.size = id.slice(5); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('tts:')) { s.tts = id.slice(4); s.studio = s.tts === 'voicestudio' ? STUDIO[q.get('studio')] ?? STUDIO.on : null; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }

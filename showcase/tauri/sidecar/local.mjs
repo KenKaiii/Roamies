@@ -2,8 +2,8 @@
 // add (llama.cpp, vLLM, oMLX…). gg-core finds the models and talks to them; this picks the ones Roamies can use and
 // keeps their context window honest.
 import {
-  DEFAULT_LOCAL_ENDPOINTS, LOCAL_API_KEY_PLACEHOLDER, clearRuntimeModels, getModel, localAuthStorageKey, parseLocalModelId, probeEndpoint,
-  registerRuntimeModels, toModelInfo,
+  DEFAULT_LOCAL_ENDPOINTS, FALLBACK_CONTEXT_WINDOW, LOCAL_API_KEY_PLACEHOLDER, clearRuntimeModels, getModel, localAuthStorageKey, parseLocalModelId,
+  probeEndpoint, registerRuntimeModels, toModelInfo,
 } from '@kenkaiiii/gg-core';
 
 export const OLLAMA = DEFAULT_LOCAL_ENDPOINTS.find((e) => e.id === 'ollama');
@@ -39,12 +39,13 @@ export const localModels = (probes, windows = new Map()) => toolModels(probes, w
 const okServer = (s) => s && typeof s === 'object' && typeof s.id === 'string' && /^[a-z0-9][a-z0-9-]{0,39}$/.test(s.id)
   && !BUILT_IN.some((b) => b.id === s.id) && typeof s.label === 'string' && typeof s.baseUrl === 'string';
 
-/** Ollama, LM Studio, then the servers the user added (`config.localServers`: { id, label, baseUrl, images }). */
+/** Ollama, LM Studio, then the servers the user added (`config.localServers`: { id, label, baseUrl, images, models }). */
 export const serverList = (saved) => [...BUILT_IN, ...(Array.isArray(saved) ? saved : []).filter(okServer).slice(0, MAX_SERVERS).map((s) => ({
   id: s.id, label: s.label, baseUrl: s.baseUrl, kind: 'custom', custom: true,
   // Off means "let the server say" (llama.cpp reports it), not "never".
   ...(s.images === true ? { supportsImages: true } : {}),
   ...(Array.isArray(s.thinkingModels) ? { thinkingModels: s.thinkingModels.filter((id) => typeof id === 'string') } : {}),
+  ...(Array.isArray(s.models) ? { models: s.models.filter((id) => typeof id === 'string' && id) } : {}),
 }))];
 
 /** The server a local model id runs on, from the list. */
@@ -75,6 +76,45 @@ export function newServer(saved, { label, baseUrl, images } = {}) {
   return { server: { id, label: name, baseUrl: url, images: images === true } };
 }
 
+// Some servers serve models their list leaves out (Z.AI serves glm-4.5-flash but /models doesn't name it), so those
+// could never be picked (#273). The user types their names on the server's row; they join what the server lists.
+export const MAX_ADDED = 20;
+/** The model names typed for a server: split at commas, spaces or new lines, each once. → { models } or { error }. */
+export function addedModels(text) {
+  const models = [...new Set(String(text ?? '').split(/[\s,]+/).filter(Boolean))];
+  if (models.some((id) => id.length > 200)) return { error: 'That model name is too long. Check it and try again.' };
+  if (models.length > MAX_ADDED) return { error: `You can add up to ${MAX_ADDED} models to a server.` };
+  return { models };
+}
+/** Saves the names typed for an added server, in place of the ones before; none clears them. → { models } or { error }. */
+export function setAddedModels(saved, id, text) {
+  const server = Array.isArray(saved) ? saved.find((x) => okServer(x) && x.id === id) : undefined;
+  if (!server) return { error: "That server isn't on the list anymore." };
+  const r = addedModels(text);
+  if (r.error) return r;
+  if (r.models.length) server.models = r.models; else delete server.models;
+  return r;
+}
+/**
+ * A server's answer with the models the user added that it didn't list. Nothing is known about them, so they get what
+ * its listed models get when it says nothing: tools, images if the user said so, and Roamies' minimum window.
+ */
+export function withAdded(p, server) {
+  if (!p.reachable || !server.models?.length) return p;
+  const listed = new Set(p.models.map((m) => m.rawId));
+  const added = [...new Set(server.models)].filter((id) => !listed.has(id)).map((rawId) => ({
+    rawId, endpointId: server.id, contextWindow: FALLBACK_CONTEXT_WINDOW, contextWindowKnown: false,
+    supportsTools: true, supportsImages: server.supportsImages === true, supportsThinking: false,
+  }));
+  return added.length ? { ...p, models: [...p.models, ...added] } : p;
+}
+/** What to say when a server turns down a model the user added by name, else ''. `where`: how to find the panel. */
+export const addedNote = (server, modelId, where = 'Roamies') => {
+  const raw = parseLocalModelId(modelId ?? '')?.rawId;
+  if (!server?.custom || !raw || !server.models?.includes(raw)) return '';
+  return `${server.label} says it doesn't have ${raw}, a model you added by name. Check the name under ${server.label} on the Model page in ${where}.`;
+};
+
 /** The key saved for a server, if it has a real one. */
 export async function storedKey(auth, id) {
   const token = (await auth.getCredentials(localAuthStorageKey(id)).catch(() => null))?.accessToken;
@@ -98,14 +138,14 @@ export function toggleLocalThinking(saved, id) {
 export const forgetLocal = (id) => clearRuntimeModels(onServer(id));
 
 /**
- * Asks one server what it serves and registers its models that use tools (text-only ones are for subagents), leaving
- * other servers' alone. `save`: also store its `local:<id>` credential, with `apiKey` (only when it answered).
+ * Asks one server what it serves and registers its models that use tools (text-only ones are for subagents), with the
+ * ones the user added by name, leaving other servers' alone. `save`: also store its `local:<id>` credential, with `apiKey` (only when it answered).
  * → { ok, reason, models, text, all }: `models` can also see images, `text` counts those that can't (subagents only),
  * `all` counts every chat model.
  */
 export async function connectLocal(auth, server, { save = false, apiKey, windows, probe = probeEndpoint } = {}) {
   const key = apiKey || await storedKey(auth, server.id);
-  const p = await probe(key ? { ...server, apiKey: key } : server, { timeoutMs: 1500 });
+  const p = withAdded(await probe(key ? { ...server, apiKey: key } : server, { timeoutMs: 1500 }), server);
   if (!p.reachable) return { ok: false, reason: p.reason ?? 'not running', models: [], all: 0 };
   const usable = toolModels([p], windows), models = usable.filter((m) => m.supportsImages);
   clearRuntimeModels(onServer(server.id));

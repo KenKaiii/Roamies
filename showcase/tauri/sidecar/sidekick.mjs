@@ -59,7 +59,7 @@ import { showTrayIcon } from './wintray.mjs';
 import { createActivity } from './activity.mjs';
 import { canCircle, canSnap, cleanMics, talkChords, hasHands, hasHotkeys, hasVoice, hasWakeWord, linuxSession, micTrouble, needsVoiceModel, platformLine, samePair, seesPointer, writeChord, writeChords } from './platform.mjs';
 import { openAuth, accountKeys, fallbackModel, keyCards, keyKinds, seesImages, signInCards } from './providers.mjs';
-import { OLLAMA, connectLocal, contextNote, downNote, forgetLocal, isSmallModel, newServer, noModelsNote, serverFor, serverList, syncLocal as syncServers, toggleLocalThinking, withWindow } from './local.mjs';
+import { OLLAMA, addedNote, connectLocal, contextNote, downNote, forgetLocal, isSmallModel, newServer, noModelsNote, serverFor, serverList, setAddedModels, syncLocal as syncServers, toggleLocalThinking, withWindow } from './local.mjs';
 import { activityLogs, buildReport, redact, reportDir, reportName, reveal, run, scrubConfig, tail } from './diagnostics.mjs';
 import { detailsText, explain } from './errors.mjs';
 import { aboutRoamies } from './about.mjs';
@@ -497,6 +497,22 @@ async function addServer({ label, baseUrl, key, images }) {
   logLine('local_server', { kind: 'add', models: r.models.length, all: r.all });
   await refreshAuth(); ensureModel(); menu();
   panelNote(connectedNote(s, r), !r.models.length);
+}
+// Models an added server serves but doesn't list, typed on its row (#273): saved, then the server is asked again so
+// they join its listed ones in the Model menu. An empty field takes them out.
+async function setServerModels(id, text) {
+  const was = servers().find((x) => x.id === id && x.custom);
+  if (!was) return;
+  const r = setAddedModels(config.localServers, id, text);
+  if (r.error) return panelNote(r.error, true);
+  saveConfig();
+  logLine('local_server', { kind: 'models', added: r.models.length });
+  const s = servers().find((x) => x.id === id), saved = r.models.length ? `Saved ${r.models.join(', ')}.` : `Took out the models you added to ${s.label}.`;
+  if (!storedKeys.has(`local:${id}`)) return panelNote(`${saved} Connect ${s.label} to use ${r.models.length === 1 ? 'it' : 'them'}.`);
+  const c = await connectLocal(auth, s, { windows: local.windows }).catch(() => ({ ok: false, models: [], all: 0 }));
+  local.status.set(id, c);
+  agent = null; ensureModel(); menu();
+  panelNote(`${saved} ${c.ok ? connectedNote(s, c) : downNote(s, c.reason)}`, !c.ok || !c.models.length);
 }
 async function removeServer(id) {
   const s = servers().find((x) => x.id === id);
@@ -1705,7 +1721,10 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     if (retryNext) ui({ kind: 'agent', e: { type: 'done' } });
     else if (controller.signal.aborted && quiet) ui({ kind: 'agent', e: { type: 'done' } });
     else {
-      const msg = stalled ? stallMessage() : controller.signal.aborted ? 'Okay, stopping.' : aloud(problem('reply', err, { who: PROVIDER_LABELS[config.provider] }));
+      const p = stalled || controller.signal.aborted ? null : problem('reply', err, { who: PROVIDER_LABELS[config.provider] });
+      // A model added by name that its server doesn't have: say which one, and where its name can be fixed (#273).
+      const added = p?.code === 'E26' && config.provider === 'local' ? addedNote(serverFor(servers(), config.model), config.model, PANEL) : '';
+      const msg = stalled ? stallMessage() : controller.signal.aborted ? 'Okay, stopping.' : added || aloud(p);
       console.error('prompt failed', err);
       ui({ kind: 'agent', e: { type: 'error', message: msg, speech: voice?.id ?? null } });
     }
@@ -2382,7 +2401,7 @@ function panelState() {
     // The Model page's local rows: each server, connected or not, and why its models aren't in the menu.
     localServers: servers().map((x) => {
       const on = storedKeys.has(`local:${x.id}`), r = local.status.get(x.id);
-      return { id: x.id, label: x.label, custom: !!x.custom, baseUrl: x.custom ? x.baseUrl : null, images: !!x.supportsImages, on,
+      return { id: x.id, label: x.label, custom: !!x.custom, baseUrl: x.custom ? x.baseUrl : null, images: !!x.supportsImages, on, models: x.models ?? [],
         note: !on || !r ? '' : !r.ok ? downNote(x, r.reason) : r.models.length ? '' : noModelsNote(x, r.all, true) };
     }),
     loggingIn,
@@ -3038,6 +3057,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       .catch((e) => { const p = problem('key', e, { store: KEY_STORE }); panelNote(p.text, true, p); });
   } else if (m.type === 'panel_local_add' && typeof m.label === 'string' && typeof m.baseUrl === 'string') {
     addServer({ label: m.label.slice(0, 200), baseUrl: m.baseUrl.slice(0, 500), key: typeof m.key === 'string' ? m.key.trim().slice(0, 1000) : '', images: m.images === true }).catch((e) => console.error('add server', e));
+  } else if (m.type === 'panel_local_models' && typeof m.id === 'string' && typeof m.models === 'string') {
+    setServerModels(m.id.slice(0, 40), m.models.slice(0, 5000)).catch((e) => console.error('server models', e));
   } else if (m.type === 'panel_fishvoice' && typeof m.id === 'string') setFishVoice(m.id.slice(0, 300));
   else if ((m.type === 'panel_fishkey' || m.type === 'panel_geminikey') && typeof m.key === 'string') voiceKeyLogin({ provider: m.type === 'panel_geminikey' ? 'gemini' : 'fish', given: m.key.slice(0, 1000), note: panelNote }).catch((e) => console.error('voice key', e));
   else if (m.type === 'answer') { pending.get(m.id)?.(m.text ?? null); pending.delete(m.id); }
