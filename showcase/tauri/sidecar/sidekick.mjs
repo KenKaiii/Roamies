@@ -70,6 +70,7 @@ import { getJob, jobBrief, jobsText, listJobs, markRun, nextJobDue, removeJob, t
 import { lookLine, lookSeen } from './looknote.mjs';
 import { leanTools } from './lean.mjs';
 import { createUsageLog } from './usage.mjs';
+import { advPanelState, applyAdvAction, normalizeAdv } from './adv-settings.mjs';
 import { z } from 'zod';
 
 console.log = console.info = (...a) => console.error(...a);
@@ -226,6 +227,7 @@ let shellInfo = null; // resolves the shell's reply to it: screens, tray, panel,
 let routed = null, defaultPick = null;
 let turnWords = ''; // what they said this turn, verbatim: attached to every handoff (route, agents)
 const savedConfig = () => ({ ...config, ...userDefault(config, routed, defaultPick) });
+config.adv = normalizeAdv(config.adv);
 const saveConfig = () => writeJson(CONFIG_PATH, savedConfig(), { backup: true });
 
 // ---------- spoken replies (Fish Audio, Gemini or VoiceStudio) ----------
@@ -2461,6 +2463,7 @@ function panelState() {
     intro: !!intro,
     // The latest error anyone saw, for Copy last error.
     problem: lastProblem ? { code: lastProblem.code, at: lastProblem.at } : null,
+    adv: advPanelState(config.adv, { usage: today, skillSafety: listSkills().map((k) => ({ slug: k.slug, name: k.name })) }),
   };
 }
 
@@ -2624,7 +2627,13 @@ function onWriteTap() {
 }
 
 async function onMenu(id, via) {
-  if (id === 'show') ui({ kind: 'summon', show: true });
+  if (typeof id === 'string' && id.startsWith('adv:')) {
+    const r = applyAdvAction(config.adv, id);
+    if (r.changed) { config.adv = r.settings; saveConfig(); }
+    if (r.note) panelNote(r.note);
+    menu(); panel();
+  }
+  else if (id === 'show') ui({ kind: 'summon', show: true });
   else if (id === 'ask') await typeToAsk();
   else if (id === 'stop') { endLive(via === 'esc' ? 'esc' : 'stop'); const cancelled = busy; if (busy) logLine('stopped', { by: via === 'esc' ? 'esc' : 'stop' }); endIntro(); controller?.abort(); speech.stop(); ink.stop(cancelled); holdWake(false); }
   else if (id === 'new') {
