@@ -6,17 +6,20 @@
 const GREETINGS: [&str; 5] = ["hey", "hi", "hay", "heya", "hiya"];
 const DEFAULT_NAMES: [&str; 2] = ["roamies", "roamie"];
 // Said on its own while Roamies works ("Stop.", "Cancel", "Never mind"): it stops what it's doing and listens.
-const INTERRUPTS: [&[&str]; 19] = [
-    &["stop"], &["stop", "it"], &["stop", "talking"], &["stop", "listening"], &["stop", "stop"], &["cancel"],
+const INTERRUPTS: [&[&str]; 18] = [
+    &["stop"], &["stop", "it"], &["stop", "talking"], &["stop", "stop"], &["cancel"],
     &["cancel", "that"], &["never", "mind"], &["wait"], &["wait", "a", "second"], &["wait", "a", "minute"],
     &["hold", "on"], &["hold", "up"], &["shut", "up"], &["be", "quiet"], &["quiet"], &["enough"],
     &["thats", "enough"], &["abort"],
 ];
+// Said on its own ("Stop listening", "Stop listening to me"): Roamies stops listening and answering until the wake
+// phrase is said again. Not "Stop": that one stops the work and listens for what they want instead.
+const STOP_LISTENING: [&[&str]; 2] = [&["stop", "listening"], &["stop", "listening", "to", "me"]];
 // Words around an interrupt that don't change it ("okay stop", "stop please", "stop jarvis").
 const FILLER: [&str; 12] = ["ok", "okay", "hey", "jarvis", "roamies", "please", "now", "just", "no", "thanks", "thank", "you"];
 
-/// True when what was said is only "stop" (or "cancel", "never mind"…): Roamies stops what it's doing.
-pub fn interrupt(text: &str) -> bool {
+/// The words said, without the filler around them ("okay stop please" → ["stop"]).
+fn core(text: &str) -> Vec<String> {
     let words: Vec<String> = tokens(text).into_iter().map(|t| t.word).collect();
     let (mut a, mut b) = (0, words.len());
     while a < b && FILLER.contains(&words[a].as_str()) {
@@ -25,8 +28,22 @@ pub fn interrupt(text: &str) -> bool {
     while b > a && FILLER.contains(&words[b - 1].as_str()) {
         b -= 1;
     }
-    let core: Vec<&str> = words[a..b].iter().map(String::as_str).collect();
+    words[a..b].to_vec()
+}
+
+/// True when what was said is only "stop" (or "cancel", "never mind"…): Roamies stops what it's doing.
+pub fn interrupt(text: &str) -> bool {
+    let words = core(text);
+    let core: Vec<&str> = words.iter().map(String::as_str).collect();
     INTERRUPTS.iter().any(|p| *p == core.as_slice())
+}
+
+/// True when what was said is only "stop listening" (or "stop listening to me"): Roamies stops listening and
+/// answering until the wake phrase is said again.
+pub fn stop_listening(text: &str) -> bool {
+    let words = core(text);
+    let core: Vec<&str> = words.iter().map(String::as_str).collect();
+    STOP_LISTENING.iter().any(|p| *p == core.as_slice())
 }
 
 pub struct WakeWord {
@@ -297,5 +314,17 @@ mod tests {
         for text in ["stop the recording", "stop recording", "don't stop", "open Chrome", "what time is it", "", "stopwatch"] {
             assert!(!interrupt(text), "{text:?}");
         }
+    }
+
+    #[test]
+    fn stop_listening_is_its_own_command() {
+        for text in ["Stop listening.", "stop listening", "Stop listening to me", "okay, stop listening please", "Jarvis, stop listening now"] {
+            assert!(stop_listening(text), "{text:?}");
+            assert!(!interrupt(text), "{text:?} is not Stop");
+        }
+        for text in ["Stop.", "stop", "stop listening to music", "don't stop listening", "stop the recording", "", "listening"] {
+            assert!(!stop_listening(text), "{text:?}");
+        }
+        assert!(interrupt("Stop."));
     }
 }

@@ -1508,6 +1508,22 @@ function holdWake(on) {
 }
 const listenSecs = () => listenWait(config.listenSecs);
 const autoListenOn = () => VOICE_OK && !!config.voice && !!config.autoListen && voiceReady() && !intro;
+// "Stop listening": the helper ignores everything but the wake phrase until it's said again, and no reply is listened
+// after until then either. Not "Stop" (which stops the work and listens for what they want instead).
+let listenOff = false;
+function stopListening() {
+  listenOff = true;
+  autoTurn = null;
+  interruptQuietly('stop listening');
+  speech.stop();
+  holdWake(false);
+  if (live.on) endLive('stop listening');
+  send({ type: 'listen_off' });
+  logLine('stop_listening', {});
+}
+// "Stop listening" said as the words of a take (the helper catches it too; this covers a take that came through as text).
+const STOP_LISTENING = /^(?:(?:ok|okay|hey|jarvis|roamies|please|now|just|no|thanks|thank|you)\s+)*stop\s+listening(?:\s+to\s+me)?(?:\s+(?:ok|okay|hey|jarvis|roamies|please|now|just|no|thanks|thank|you))*$/i;
+const saysStopListening = (text) => STOP_LISTENING.test(String(text ?? '').replace(/[^\p{L}\p{N}\s']/gu, ' ').replace(/\s+/g, ' ').trim());
 // ---------- live conversation (live.mjs) ----------
 // Started by the wake word (or "let's talk"), it listens again after every reply until they say goodbye, press Esc or
 // stop talking. waiting: a listen after a reply is open; heard: words came in it.
@@ -2522,7 +2538,7 @@ function onVoice(m) {
   // ends with no words ends it (they went quiet, or pressed Esc).
   if (m.type === 'voice_state' && m.state === 'listening' && m.mode === 'wake') startLive('wake');
   if (m.type === 'voice_state' && m.state === 'idle' && live.on && live.waiting) setTimeout(() => { if (live.on && live.waiting && !live.heard && !busy) endLive('quiet'); }, 800);
-  if (m.type === 'voice_state' && m.state === 'listening') { interruptQuietly('listening'); speech.stop(); warmUp(); if (VOICE_ON()) speech.prewarm(); } // talking over it stops it
+  if (m.type === 'voice_state' && m.state === 'listening') { listenOff = false; interruptQuietly('listening'); speech.stop(); warmUp(); if (VOICE_ON()) speech.prewarm(); } // talking over it stops it
   else if (m.type === 'voice_state' && m.state === 'processing') frontSoon = { at: Date.now(), p: whereNow() };
   else if (m.type === 'voice' && m.text?.trim()) {
     // Key release to the words arriving (mic tail and the recogniser finishing), to see what that step costs.
@@ -2902,6 +2918,12 @@ async function areaSnap() {
 let snapping = false;
 // Words said while ⌃⌥ was held, maybe with an area marked by drawing on the screen at the same time.
 async function onSpoken(text, area) {
+  // "Stop listening" is a command, not a request: stop answering and stay off until the wake phrase.
+  if (saysStopListening(text)) {
+    if (area?.file) fs.unlink(area.file).catch(() => {});
+    takeSnap();
+    return stopListening();
+  }
   if (!area?.file) return enqueue(text, { interrupt: true, image: takeSnap(), byVoice: true });
   try {
     await fitImage(area.file);
@@ -3114,7 +3136,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'write_tap') onWriteTap();
   else if (m.type === 'auto_listen') {
     // Still the latest reply, nothing running since, and still switched on: listen once, hands-free.
-    if (m.turn !== autoTurn || busy || !(autoListenOn() || snoozeListenOn() || live.on)) return;
+    if (listenOff || m.turn !== autoTurn || busy || !(autoListenOn() || snoozeListenOn() || live.on)) return;
     autoTurn = null;
     logLine('auto_listen', { turn: m.turn, live: live.on });
     if (live.on) { live.waiting = true; live.heard = false; }
@@ -3123,6 +3145,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'feedback') { if (m.good === true) onFeedback('good', '', 'button'); else wrongButton().catch((e) => console.error('feedback', e)); }
   else if (m.type === 'reply_said') { live.last = Date.now(); if (!busy) { holdWake(false); saidPending = false; clearTimeout(saidCap); stir(); } }
   else if (m.type === 'listen_cancel') { autoTurn = null; endLive('esc'); send({ type: 'listen_cancel' }); } // Esc while the mic is on
+  else if (m.type === 'stop_listening') stopListening(); // the helper heard "Stop listening": off until the wake phrase
   // A link clicked on the research card: web and mail links only.
   else if (m.type === 'open_link') openLink(String(m.url ?? '')).catch((e) => console.error('open_link', e));
   else if (m.type === 'list_toggle') toggleItem(String(m.id)).catch((e) => console.error('list', e));

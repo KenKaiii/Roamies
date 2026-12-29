@@ -247,6 +247,8 @@ struct Voice {
     // Wake word: on in settings; held off while Roamies answers and speaks; resting just after a take.
     wake_on: bool,
     wake_hold: bool,
+    // "Stop listening" was said: only the wake phrase turns listening back on (no takes, no Stop, no auto-listen).
+    listen_off: bool,
     wake: wake::WakeWord,
     wake_cooldown_until: f64,
     wake_retry_at: f64,
@@ -301,6 +303,7 @@ impl Voice {
             ink: ink::Ink::default(),
             wake_on: false,
             wake_hold: false,
+            listen_off: false,
             wake: wake::WakeWord::default(),
             wake_cooldown_until: 0.0,
             wake_retry_at: 0.0,
@@ -446,6 +449,7 @@ impl Voice {
     fn arm(&mut self, now: f64) {
         self.phase = Phase::Armed;
         self.nothing_wait = 8.0;
+        self.listen_off = false;
         self.chord_at = now;
         self.best.clear();
         self.spoke = false;
@@ -563,6 +567,12 @@ impl Voice {
         }
         // A take started by the wake phrase: the phrase itself isn't part of what was said.
         let text = if self.woke && !text.is_empty() { self.wake.match_rest(&text).unwrap_or_else(|| wake::dropping(self.wake_words, &text)) } else { text };
+        // "Stop listening" said in a take: stop listening and answering right away instead of sending it.
+        if !text.is_empty() && wake::stop_listening(&text) && matches!(self.phase, Phase::Armed | Phase::Holding | Phase::HandsFree | Phase::Finishing) {
+            log("heard Stop listening in a take");
+            self.stop_listening();
+            return;
+        }
         // A closing read that came back empty keeps whatever the live reads heard.
         if !text.is_empty() && text != self.best {
             if words(&text) != words(&self.best) {
@@ -719,10 +729,30 @@ impl Voice {
     }
 
     fn set_wake_hold(&mut self, on: bool) {
+        // "Stop listening": only the wake phrase turns listening back on, so Stop isn't listened for either.
+        let on = on && !self.listen_off;
         if self.wake_on && on != self.wake_hold {
             log(if on { "wake: listening for Stop while Roamies works" } else { "wake: resumed" });
         }
         self.wake_hold = on;
+    }
+
+    /// "Stop listening": Roamies stops answering and stops listening for anything but the wake phrase, until it's said.
+    fn stop_listening(&mut self) {
+        let was = self.listen_off;
+        self.listen_off = true;
+        self.wake_hold = false;
+        self.utter = None;
+        self.wake_reading = false;
+        self.best.clear();
+        if matches!(self.phase, Phase::Armed | Phase::Holding | Phase::HandsFree | Phase::Finishing) {
+            self.cancel();
+        }
+        // Once is enough: the app answers with its own listen_off, which mustn't bounce back as another event.
+        if !was {
+            log("stop listening: only the wake phrase turns listening back on");
+            emit(json!({ "type": "stop_listening" }));
+        }
     }
 
     // Never asks for anything: wake listening starts only once the model is there and the mic is allowed.
@@ -824,6 +854,13 @@ impl Voice {
             return;
         }
         self.wake_reading = false;
+        // "Stop listening" turns listening off until the wake phrase is said again; it isn't "Stop" (which stops the
+        // work and listens for what they want instead).
+        if wake::stop_listening(&text) {
+            log("wake: heard Stop listening");
+            self.stop_listening();
+            return;
+        }
         // While Roamies works the wake phrase is held (so it can't wake itself): only "Stop." starts a take then, to
         // stop what it's doing and listen for what they want instead.
         let rest = if self.wake_hold {
@@ -861,6 +898,7 @@ impl Voice {
             buf.drain(..cut);
         }
         self.woke = true;
+        self.listen_off = false; // the wake phrase turns listening back on
         self.wake_words = wake::tokens(&text).len().saturating_sub(wake::tokens(&rest).len());
         self.phase = Phase::HandsFree;
         self.nothing_wait = 8.0;
@@ -879,9 +917,14 @@ impl Voice {
         match ev {
             Ev::Cmd(msg) => match msg.get("cmd").and_then(Value::as_str) {
                 Some("cancel") => self.external_cancel(),
+                // The app heard "Stop listening" (or its own command): only the wake phrase turns listening back on.
+                Some("listen_off") => self.stop_listening(),
                 Some("listen") => {
-                    self.listen_now(msg.get("wait").and_then(Value::as_f64));
-                    self.needs_voice = true;
+                    // "Stop listening": the app's listen (auto-listen, a snap) doesn't open the mic until the wake phrase.
+                    if !self.listen_off {
+                        self.listen_now(msg.get("wait").and_then(Value::as_f64));
+                        self.needs_voice = true;
+                    }
                 }
                 Some("toggle") => self.toggle(),
                 // The panel's mic picker: the list, and a pick (a name from it; none or "" is the default), used from the
@@ -1362,6 +1405,70 @@ mod tests {
         v.handle(Ev::AudioFailed(MicError::new("lost", "unplugged")));
         assert_eq!(v.phase, Phase::Idle, "the take ends");
         assert!(v.source.is_none(), "the microphone is off");
+        let _ = std::fs::remove_file(wav);
+    }
+
+    #[test]
+    fn stop_listening_turns_listening_off_until_the_wake_phrase() {
+        let (mut v, jobs, wav) = voice();
+        wake_cmd(&mut v, "wake", true);
+        v.tick();
+        let job = heard_something(&mut v, &jobs);
+        v.handle(Ev::Text { take: job.take, text: "Stop listening.".into(), last: false, wake: true });
+        assert!(v.listen_off, "listening is off");
+        assert_eq!(v.phase, Phase::Wake, "the mic stays open only for the wake phrase");
+        assert!(v.source.is_some());
+        // The app's listen (auto-listen) doesn't open the mic while it's off.
+        v.handle(Ev::Cmd(json!({ "cmd": "listen", "wait": 5 })));
+        assert_eq!(v.phase, Phase::Wake);
+        // "Stop" isn't listened for while it's off.
+        wake_cmd(&mut v, "wake_hold", true);
+        assert!(!v.wake_hold);
+        // Other talk doesn't wake it.
+        v.voice_at -= WAKE_PAUSE;
+        v.tick();
+        let job = heard_something(&mut v, &jobs);
+        v.handle(Ev::Text { take: job.take, text: "what time is it".into(), last: false, wake: true });
+        assert_eq!(v.phase, Phase::Wake);
+        assert!(v.listen_off);
+        // The wake phrase turns listening back on.
+        v.voice_at -= WAKE_PAUSE;
+        v.tick();
+        let job = heard_something(&mut v, &jobs);
+        v.handle(Ev::Text { take: job.take, text: "Hey Roamies, what time is it".into(), last: false, wake: true });
+        assert_eq!(v.phase, Phase::HandsFree);
+        assert!(!v.listen_off, "the wake phrase turns listening back on");
+        assert_eq!(v.best, "what time is it");
+        let _ = std::fs::remove_file(wav);
+    }
+
+    #[test]
+    fn stop_listening_while_roamies_works_stops_it_and_turns_listening_off() {
+        let (mut v, jobs, wav) = voice();
+        wake_cmd(&mut v, "wake", true);
+        v.tick();
+        let job = heard_something(&mut v, &jobs);
+        wake_cmd(&mut v, "wake_hold", true);
+        assert!(v.wake_hold);
+        v.handle(Ev::Text { take: job.take, text: "Stop listening.".into(), last: false, wake: true });
+        assert!(v.listen_off);
+        assert!(!v.wake_hold, "Stop isn't listened for while listening is off");
+        assert_eq!(v.phase, Phase::Wake);
+        let _ = std::fs::remove_file(wav);
+    }
+
+    #[test]
+    fn stop_listening_said_in_a_take_cancels_it_and_turns_listening_off() {
+        let (mut v, jobs, wav) = voice();
+        wake_cmd(&mut v, "wake", true);
+        v.tick();
+        let job = heard_something(&mut v, &jobs);
+        v.handle(Ev::Text { take: job.take, text: "Hey Roamies, hello".into(), last: false, wake: true });
+        assert_eq!(v.phase, Phase::HandsFree);
+        v.on_text(v.take, "Hey Roamies, stop listening".into(), false);
+        assert_eq!(v.phase, Phase::Idle, "the take is dropped, not sent");
+        assert!(v.listen_off);
+        assert!(jobs.try_recv().is_err(), "nothing is read or sent");
         let _ = std::fs::remove_file(wav);
     }
 }

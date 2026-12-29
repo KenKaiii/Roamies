@@ -2152,6 +2152,8 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
         Some("wake_hold") => to_voice(app, &json!({ "cmd": "wake_hold", "on": msg.get("on").and_then(Value::as_bool) == Some(true) })),
         // Esc while it's listening: drop the take.
         Some("listen_cancel") => to_voice(app, &json!({ "cmd": "cancel" })),
+        // "Stop listening": only the wake phrase turns listening back on.
+        Some("listen_off") => to_voice(app, &json!({ "cmd": "listen_off" })),
         // Notch mode: the capsule at the notch shows the listening, so the pill by the cursor stays off.
         Some("pill") => to_voice(app, &json!({ "cmd": "pill", "on": msg.get("on").and_then(Value::as_bool) != Some(false) })),
         // Whether any screen has a camera notch: the notch capsule is only offered then.

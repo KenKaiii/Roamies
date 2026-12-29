@@ -325,6 +325,8 @@ fn for_sidecar(msg: &Value) -> Option<Value> {
         Some("lang") => renamed("voice_lang"),
         // The mic list, for the panel's picker.
         Some("mics") => renamed("voice_mics"),
+        // "Stop listening" was heard: the sidecar stops answering and doesn't listen after replies until the wake phrase.
+        Some("stop_listening") => renamed("stop_listening"),
         _ => None,
     }
 }
