@@ -385,7 +385,7 @@ impl Voice {
                 if chord && !prev && !self.blocked {
                     self.stop_wake();
                     self.arm(now);
-                } else if !self.wake_on || self.wake_hold {
+                } else if !self.wake_on {
                     self.stop_wake();
                 }
             }
@@ -720,17 +720,14 @@ impl Voice {
 
     fn set_wake_hold(&mut self, on: bool) {
         if self.wake_on && on != self.wake_hold {
-            log(if on { "wake: paused while Roamies answers" } else { "wake: resumed" });
+            log(if on { "wake: listening for Stop while Roamies works" } else { "wake: resumed" });
         }
         self.wake_hold = on;
-        if on {
-            self.stop_wake();
-        }
     }
 
     // Never asks for anything: wake listening starts only once the model is there and the mic is allowed.
     fn wake_allowed(&mut self, now: f64) -> bool {
-        if !self.wake_on || self.wake_hold || self.engine.is_none() || now < self.wake_cooldown_until || now < self.wake_retry_at {
+        if !self.wake_on || self.engine.is_none() || now < self.wake_cooldown_until || now < self.wake_retry_at {
             return false;
         }
         if !keys::mic_allowed() {
@@ -827,18 +824,34 @@ impl Voice {
             return;
         }
         self.wake_reading = false;
-        let scan = self.wake.scan(&text);
-        let Some(rest) = scan.rest else {
+        // While Roamies works the wake phrase is held (so it can't wake itself): only "Stop." starts a take then, to
+        // stop what it's doing and listen for what they want instead.
+        let rest = if self.wake_hold {
+            if wake::interrupt(&text) {
+                log("wake: heard Stop while Roamies works");
+                Some(String::new())
+            } else {
+                None
+            }
+        } else {
+            let scan = self.wake.scan(&text);
+            if let Some(r) = scan.rest {
+                log(&format!("wake: heard the phrase (distance {})", scan.distance.unwrap_or(0)));
+                Some(r)
+            } else {
+                None
+            }
+        };
+        let Some(rest) = rest else {
             if text.is_empty() {
                 // Repeated background peaks can prevent a full pause forever after an empty read.
                 self.utter = None;
                 log("wake: no words in audio, listening again");
-            } else {
+            } else if !self.wake_hold {
                 log(&format!("wake: heard {} words, not the phrase", wake::tokens(&text).len()));
             }
             return;
         };
-        log(&format!("wake: heard the phrase (distance {})", scan.distance.unwrap_or(0)));
         let now = self.now();
         // Same mic, same buffer from where the phrase began: the rest of the sentence is already the take's start.
         let start = self.utter.take().unwrap_or(0);
@@ -1276,20 +1289,27 @@ mod tests {
     }
 
     #[test]
-    fn holding_the_wake_word_closes_the_mic_and_drops_its_read() {
+    fn holding_the_wake_word_keeps_listening_only_for_stop() {
         let (mut v, jobs, wav) = voice();
         wake_cmd(&mut v, "wake", true);
         v.tick();
         let job = heard_something(&mut v, &jobs);
         wake_cmd(&mut v, "wake_hold", true);
-        assert_eq!(v.phase, Phase::Idle);
-        assert!(v.source.is_none(), "the mic is off while Roamies answers");
+        assert_eq!(v.phase, Phase::Wake, "the mic stays on while Roamies works, listening for Stop");
+        assert!(v.source.is_some());
         v.handle(Ev::Text { take: job.take, text: "Hey Roamies".into(), last: false, wake: true });
         v.tick();
-        assert_eq!(v.phase, Phase::Idle, "the read that was under way doesn't wake it");
-        wake_cmd(&mut v, "wake_hold", false);
+        assert_eq!(v.phase, Phase::Wake, "the wake phrase doesn't wake it while it works");
+        v.voice_at -= WAKE_PAUSE;
         v.tick();
-        assert_eq!(v.phase, Phase::Wake);
+        let job = heard_something(&mut v, &jobs);
+        v.handle(Ev::Text { take: job.take, text: "Stop.".into(), last: false, wake: true });
+        assert_eq!(v.phase, Phase::HandsFree, "Stop starts a take: it stops and listens for what they want instead");
+        assert!(v.woke);
+        assert_eq!(v.best, "");
+        wake_cmd(&mut v, "wake_hold", false);
+        v.handle(Ev::Cmd(json!({ "cmd": "cancel" })));
+        assert_eq!(v.phase, Phase::Idle);
         wake_cmd(&mut v, "wake", false);
         assert_eq!(v.phase, Phase::Idle);
         assert!(v.source.is_none());

@@ -5,6 +5,29 @@
 
 const GREETINGS: [&str; 5] = ["hey", "hi", "hay", "heya", "hiya"];
 const DEFAULT_NAMES: [&str; 2] = ["roamies", "roamie"];
+// Said on its own while Roamies works ("Stop.", "Cancel", "Never mind"): it stops what it's doing and listens.
+const INTERRUPTS: [&[&str]; 19] = [
+    &["stop"], &["stop", "it"], &["stop", "talking"], &["stop", "listening"], &["stop", "stop"], &["cancel"],
+    &["cancel", "that"], &["never", "mind"], &["wait"], &["wait", "a", "second"], &["wait", "a", "minute"],
+    &["hold", "on"], &["hold", "up"], &["shut", "up"], &["be", "quiet"], &["quiet"], &["enough"],
+    &["thats", "enough"], &["abort"],
+];
+// Words around an interrupt that don't change it ("okay stop", "stop please", "stop jarvis").
+const FILLER: [&str; 12] = ["ok", "okay", "hey", "jarvis", "roamies", "please", "now", "just", "no", "thanks", "thank", "you"];
+
+/// True when what was said is only "stop" (or "cancel", "never mind"…): Roamies stops what it's doing.
+pub fn interrupt(text: &str) -> bool {
+    let words: Vec<String> = tokens(text).into_iter().map(|t| t.word).collect();
+    let (mut a, mut b) = (0, words.len());
+    while a < b && FILLER.contains(&words[a].as_str()) {
+        a += 1;
+    }
+    while b > a && FILLER.contains(&words[b - 1].as_str()) {
+        b -= 1;
+    }
+    let core: Vec<&str> = words[a..b].iter().map(String::as_str).collect();
+    INTERRUPTS.iter().any(|p| *p == core.as_slice())
+}
 
 pub struct WakeWord {
     names: Vec<String>,
@@ -263,5 +286,16 @@ mod tests {
         check(&w, "Hey Roamies, open Mail", Some("open Mail"));
         check(&w, "Hey Jarvis", None);
         assert!(w.set_name(None));
+    }
+
+    #[test]
+    fn stop_words_while_roamies_works() {
+        for text in ["Stop.", "stop", "Stop it!", "okay stop", "stop please", "Stop, Jarvis.", "Cancel", "cancel that",
+            "never mind", "Wait", "wait a second", "hold on", "shut up", "be quiet", "that's enough", "enough", "abort"] {
+            assert!(interrupt(text), "{text:?}");
+        }
+        for text in ["stop the recording", "stop recording", "don't stop", "open Chrome", "what time is it", "", "stopwatch"] {
+            assert!(!interrupt(text), "{text:?}");
+        }
     }
 }
