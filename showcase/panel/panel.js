@@ -1258,8 +1258,158 @@
     ];
   }
 
+  // ---------------------------------------------------------------- Advanced (fork)
+  // Settings screens for the adv-* sidecar modules. State arrives as state.adv (adv-settings.mjs);
+  // every control sends an "adv:..." menu action and the sidecar persists + re-sends state.
+  const ADV_TABS = [
+    ['lang', 'Language & Voice'], ['models', 'Free Models'], ['safety', 'Safety'], ['memory', 'Memory+'],
+    ['pointing', 'Pointing'], ['character', 'My Character'], ['tasks', 'Task Board'], ['skills', 'Skills Safety'],
+    ['phone', 'Phone Bridge'], ['presets', 'Presets & Backup'],
+  ];
+  const ADV_L = {
+    en: { lang: 'Language', wake: 'Wake phrase', piper: 'Piper Hindi voice (free, local)', budget: 'Daily budget', hard: 'Hard stop at budget', offline: 'Offline Lite fallback', dry: 'Dry-run preview before risky actions', protect: 'OTP / banking screen protection', encrypt: 'Encrypt memory at rest', search: 'Search memory (Hinglish works)', save: 'Save', add: 'Add', usage: 'Today', click: 'Click at confidence', ask: 'Point & ask at', name: 'Character name', idle: 'Idle lines (one per line)', pair: 'New pairing code', export: 'Export settings', import: 'Import settings', voiceDl: 'Download voice model (670 MB) only when I ask' },
+    hi: { lang: 'भाषा', wake: 'जगाने वाला वाक्य', piper: 'पाइपर हिंदी आवाज़ (मुफ़्त, लोकल)', budget: 'रोज़ का बजट', hard: 'बजट पर हार्ड स्टॉप', offline: 'ऑफ़लाइन लाइट फ़ॉलबैक', dry: 'जोखिम वाले काम से पहले प्रीव्यू', protect: 'OTP / बैंकिंग स्क्रीन सुरक्षा', encrypt: 'मेमोरी एन्क्रिप्ट करो', search: 'मेमोरी खोजो (हिंग्लिश चलेगा)', save: 'सेव करो', add: 'जोड़ो', usage: 'आज', click: 'इस कॉन्फिडेंस पर क्लिक', ask: 'इस पर पूछो', name: 'किरदार का नाम', idle: 'खाली समय की लाइनें', pair: 'नया पेयरिंग कोड', export: 'सेटिंग्स एक्सपोर्ट', import: 'सेटिंग्स इम्पोर्ट', voiceDl: 'वॉइस मॉडल (670 MB) सिर्फ़ मेरे कहने पर डाउनलोड' },
+    hinglish: { lang: 'Bhasha (Language)', wake: 'Wake phrase (jagane wala)', piper: 'Piper Hindi voice (free, local)', budget: 'Roz ka budget', hard: 'Budget par hard stop', offline: 'Offline Lite fallback', dry: 'Risky kaam se pehle dry-run preview', protect: 'OTP / banking screen protection', encrypt: 'Memory encrypt karo', search: 'Memory search (Hinglish chalega)', save: 'Save karo', add: 'Add karo', usage: 'Aaj ka use', click: 'Itne confidence par click', ask: 'Itne par point karke poochho', name: 'Character ka naam', idle: 'Idle lines (har line alag)', pair: 'Naya pairing code', export: 'Settings export', import: 'Settings import', voiceDl: 'Voice model (670 MB) sirf mere kehne par download' },
+  };
+  const advDefaults = () => ({
+    lang: 'hinglish', wakePhrase: 'Suno Roamie', piper: { on: false, modelPath: '', fallback: 'text' }, piperStatus: 'off',
+    router: { order: ['gemini', 'groq', 'openrouter', 'ollama'], enabled: { gemini: true, groq: true, openrouter: true, ollama: true }, dailyTokens: 200000, dailyRequests: 200, hardStop: true, offlineLite: true },
+    approval: { levels: { low: 'auto', medium: 'ask', high: 'ask', critical: 'block' }, dryRun: true, blocklist: [], screenProtect: true },
+    memory: { encrypt: false }, grounding: { click: 0.75, ask: 0.45 },
+    character: { preset: 'chotu-comet', name: 'Chotu Comet', primary: '#FF8A3D', accent: '#2EC4B6', expressions: ['happy', 'thinking', 'alert'], idleLines: [] },
+    phone: { telegram: false, whatsapp: false, pairingCode: '' }, presets: {}, presetsMeta: [], backup: { voiceModelDownload: false },
+    usageToday: { tokens: 0, requests: 0 }, audit: [], undo: [], tasks: [], skillSafety: [], installQueue: [],
+  });
+  function advancedPage() {
+    const a = { ...advDefaults(), ...(state.adv ?? {}) };
+    const L = ADV_L[a.lang] ?? ADV_L.hinglish;
+    const on = pageTab('advanced', ADV_TABS);
+    const enc = encodeURIComponent;
+    const textRow = (label, hint, value, id, k, type = 'text') => {
+      const input = el('input', { type, value: value ?? '', className: 'adv-input', 'data-k': k, 'aria-label': label, autocomplete: 'off', spellcheck: false });
+      return el('div', { className: 'setting adv-row' }, el('span', {}, label, hint ? el('small', { textContent: hint }) : null),
+        el('span', { className: 'adv-inline' }, input, btn(L.save, () => act(`${id}:${enc(input.value)}`), { k: `${k}-save` })));
+    };
+    const numRow = (label, hint, value, id, k) => textRow(label, hint, String(value), id, k, 'number');
+    const chip = (text, kind = '') => el('span', { className: `adv-chip ${kind}`, textContent: text });
+    const listOr = (rows, empty) => rows.length ? el('ul', { className: 'list' }, rows) : el('p', { className: 'sub', textContent: empty });
+    const item = (title, meta, ...actions) => el('li', { className: 'item mem' },
+      el('span', { className: 'text' }, title, meta ? el('small', { textContent: meta }) : null),
+      actions.length ? el('span', { className: 'row-btns' }, ...actions) : null);
+
+    const pages = {
+      lang: () => [group(ADV_TABS[0][1], 'Panel aur replies ki bhasha. Labels turant badal jayenge.', null,
+        el('div', { className: 'setting' }, el('span', {}, L.lang),
+          picks(L.lang, [['en', 'English'], ['hi', 'हिंदी'], ['hinglish', 'Hinglish']], a.lang, (v) => act(`adv:lang:set:${v}`), 'adv-lang')),
+        textRow(L.wake, 'Hands-free bulane ke liye, jaise "Suno Roamie".', a.wakePhrase, 'adv:wake:set', 'adv-wake'),
+        toggle(L.piper, a.piperStatus === 'path-set' ? 'Model path set hai.' : a.piper.on ? 'Model path do, warna text fallback chalega.' : 'Free local Hindi TTS — paid key nahi chahiye.', a.piper.on, () => act('adv:piper:toggle'), 'adv-piper'),
+        textRow('Piper model path', 'PC par download kiye Hindi model (.onnx) ka path.', a.piper.modelPath, 'adv:piper:path', 'adv-piper-path'),
+        el('div', { className: 'setting' }, el('span', {}, 'Fallback voice', el('small', { textContent: 'Piper na mile to kya ho.' })),
+          picks('Fallback', [['text', 'Text only'], ['voicestudio', 'VoiceStudio'], ['gemini', 'Gemini']], a.piper.fallback, (v) => act(`adv:piper:fallback:${v}`), 'adv-fallback')))],
+      models: () => {
+        const pct = a.router.dailyTokens ? Math.min(100, Math.round((a.usageToday.tokens / a.router.dailyTokens) * 100)) : 0;
+        const names = { gemini: 'Gemini (free)', groq: 'Groq (free)', openrouter: 'OpenRouter (free)', ollama: 'Ollama (local)' };
+        return [group(ADV_TABS[1][1], 'Sirf free tiers. Keys Model page par secure store me rehti hain, yahan kabhi nahi dikhti.', null,
+          a.router.order.map((p, i) => el('div', { className: 'setting' },
+            el('span', {}, `${i + 1}. ${names[p] ?? p}`),
+            el('span', { className: 'adv-inline' },
+              i > 0 ? link('↑ Upar', () => act(`adv:router:up:${p}`), { k: `adv-up-${p}` }) : null,
+              el('button', { className: 'px switch', type: 'button', role: 'switch', 'aria-checked': String(!!a.router.enabled[p]), 'aria-label': names[p], 'data-k': `adv-prov-${p}`, on: { click: () => act(`adv:router:toggle:${p}`) } })))),
+          numRow(`${L.budget} — tokens`, 'Roz ke kul tokens. 0 = band.', a.router.dailyTokens, 'adv:router:tokens', 'adv-tokens'),
+          numRow(`${L.budget} — requests`, 'Roz ki kul requests.', a.router.dailyRequests, 'adv:router:requests', 'adv-requests'),
+          toggle(L.hard, 'Budget khatm = ruk jao, paid par kabhi chupke se mat jao.', a.router.hardStop, () => act('adv:router:hardstop'), 'adv-hard'),
+          toggle(L.offline, 'Internet gaya to Lite mode: chat, reminders, memory.', a.router.offlineLite, () => act('adv:router:offline'), 'adv-offline'),
+          el('div', { className: 'setting adv-row' }, el('span', {}, `${L.usage}: ${tokens(a.usageToday.tokens)} tokens · ${a.usageToday.requests} requests`),
+            el('span', { className: 'adv-bar', role: 'progressbar', 'aria-valuenow': String(pct), 'aria-valuemin': '0', 'aria-valuemax': '100' }, el('span', { className: 'adv-bar-fill', style: `width:${pct}%` }))))];
+      },
+      safety: () => [group(ADV_TABS[2][1], 'Har risky kaam par tumhara control. Safety gate hamesha lagega.', null,
+        ['low', 'medium', 'high', 'critical'].map((risk) => el('div', { className: 'setting' },
+          el('span', {}, `${risk} risk`),
+          picks(`${risk} risk`, [['auto', 'Auto'], ['ask', 'Poochho'], ['block', 'Block']], a.approval.levels[risk], (v) => act(`adv:approval:level:${risk}=${v}`), `adv-risk-${risk}`))),
+        toggle(L.dry, 'File edit / command se pehle kya hoga, dikhao.', a.approval.dryRun, () => act('adv:approval:dryrun'), 'adv-dry'),
+        toggle(L.protect, 'OTP, password ya banking screen dikhe to ruk jao / blur karo.', a.approval.screenProtect, () => act('adv:approval:protect'), 'adv-protect')),
+        group('App blocklist', 'In apps me click/type kabhi nahi.', a.approval.blocklist.length,
+          listOr(a.approval.blocklist.map((app) => item(app, null, link('Hatao', () => act(`adv:blocklist:remove:${enc(app)}`), { k: `adv-bl-${app}`, danger: true }))), 'Blocklist khali hai.'),
+          textRow('App add karo', null, '', 'adv:blocklist:add', 'adv-bl-add')),
+        group('Audit log', 'Kya-kya hua, secrets hata kar.', a.audit.length,
+          listOr(a.audit.map((x) => item(String(x.text ?? x.action ?? x), x.at ? ago(x.at) : null)), 'Abhi koi audit entry nahi.'),
+          btn('Audit export karo', () => act('adv:audit:export'), { k: 'adv-audit-export' })),
+        group('Undo journal', 'File edits wapas la sakte ho.', a.undo.length,
+          listOr(a.undo.map((x) => item(String(x.label ?? x.path ?? x.id), x.at ? ago(x.at) : null,
+            btn('Restore', () => act(`adv:undo:restore:${enc(x.id ?? '')}`), { k: `adv-undo-${x.id}` }))), 'Undo ke liye kuch nahi hai.'))],
+      memory: () => {
+        const q = ui.advQ ?? '';
+        const facts = (state.facts ?? []).filter((f) => !q || f.text.toLowerCase().includes(q.toLowerCase()));
+        return [group(ADV_TABS[3][1], 'Semantic recall: Hinglish me poochho, English fact bhi milega.', null,
+          el('div', { className: 'setting adv-row' }, el('span', {}, L.search),
+            el('input', { type: 'search', value: q, className: 'adv-input', placeholder: 'kal video ka kaam…', 'aria-label': L.search, 'data-k': 'adv-mem-q',
+              on: { input: (e) => { ui.advQ = e.target.value; render('adv-mem-q'); } } })),
+          listOr(facts.map((f) => item(f.text, [f.source, f.confidence != null ? `confidence ${f.confidence}` : null, f.expires ? `expiry ${f.expires}` : null].filter(Boolean).join(' · ') || null,
+            link('Bhool jao', () => act(`forget:${f.id}`), { k: `adv-forget-${f.id}`, danger: true }))), 'Koi memory nahi mili.'),
+          toggle(L.encrypt, 'Passphrase har start par manga jayega — save kabhi nahi hota.', a.memory.encrypt, () => act('adv:memory:encrypt'), 'adv-encrypt'))];
+      },
+      pointing: () => {
+        const slider = (label, value, id, k) => {
+          const out = el('span', { className: 'adv-val', textContent: Number(value).toFixed(2) });
+          const range = el('input', { type: 'range', min: 0.05, max: 0.99, step: 0.01, value, className: 'effort-range', 'data-k': k, 'aria-label': label,
+            on: { input: (e) => { out.textContent = Number(e.target.value).toFixed(2); }, change: (e) => act(`${id}:${e.target.value}`) } });
+          return el('div', { className: 'setting adv-row' }, el('span', {}, label), el('span', { className: 'adv-inline' }, range, out));
+        };
+        const test = ui.advGround ?? 0.8;
+        const verdict = test >= a.grounding.click ? 'Click karega' : test >= a.grounding.ask ? 'Point karke poochhega' : 'Mana kar dega';
+        return [group(ADV_TABS[4][1], 'Screen par click tabhi, jab confidence pakka ho.', null,
+          slider(L.click, a.grounding.click, 'adv:grounding:click', 'adv-g-click'),
+          slider(L.ask, a.grounding.ask, 'adv:grounding:ask', 'adv-g-ask'),
+          el('div', { className: 'setting adv-row' }, el('span', {}, 'Test decision', el('small', { textContent: `Confidence ${Number(test).toFixed(2)} par: ${verdict}` })),
+            el('input', { type: 'range', min: 0, max: 1, step: 0.01, value: test, className: 'effort-range', 'data-k': 'adv-g-test', 'aria-label': 'Test confidence',
+              on: { input: (e) => { ui.advGround = Number(e.target.value); render('adv-g-test'); } } })))];
+      },
+      character: () => [group(ADV_TABS[5][1], 'Apna original character — tumhari apni IP.', null,
+        el('div', { className: 'setting' }, el('span', {}, 'Preset'),
+          picks('Preset', [['chotu-comet', 'Chotu Comet'], ['custom', 'Custom']], a.character.preset, (v) => act(`adv:character:preset:${v}`), 'adv-char-preset')),
+        textRow(L.name, null, a.character.name, 'adv:character:name', 'adv-char-name'),
+        textRow('Primary colour', 'Hex, jaise #FF8A3D', a.character.primary, 'adv:character:primary', 'adv-char-primary', 'color'),
+        textRow('Accent colour', null, a.character.accent, 'adv:character:accent', 'adv-char-accent', 'color'),
+        el('div', { className: 'setting' }, el('span', {}, 'Expressions'), el('span', { className: 'adv-chips' }, a.character.expressions.map((x) => chip(x)))),
+        textRow(L.idle, 'Save karte time har line alag rakho.', a.character.idleLines.join(' | '), 'adv:character:idle', 'adv-char-idle'),
+        el('p', { className: 'sub', textContent: 'Note: JARVIS / Anime Girl jaise fan-tribute looks IP risk hain — commercial use se pehle original character rakho.' }))],
+      tasks: () => [group(ADV_TABS[6][1], 'Background agents kya kar rahe hain.', a.tasks.length,
+        listOr(a.tasks.map((t) => item(t.title ?? t.id, t.scope ? `scope: ${t.scope}` : null,
+          chip(t.state ?? 'queued', `st-${t.state ?? 'queued'}`),
+          t.state === 'running' ? btn('Pause', () => act(`adv:task:pause:${enc(t.id)}`), { k: `adv-task-pause-${t.id}` }) : null,
+          btn('Steer', () => act(`adv:task:steer:${enc(t.id)}`), { k: `adv-task-steer-${t.id}` }))), 'Abhi koi background task nahi chal raha.'))],
+      skills: () => [group(ADV_TABS[7][1], 'Skill kya-kya chhu sakti hai, pehle dekho.', a.skillSafety.length,
+        listOr(a.skillSafety.map((s) => item(s.name ?? s.slug, s.version ? `v${s.version}${s.pinned ? ' · pinned' : ''}` : null,
+          ...(s.permissions ?? []).map((p) => chip(p)),
+          btn(s.pinned ? 'Unpin' : 'Pin version', () => act(`adv:skill:pin:${enc(s.slug)}`), { k: `adv-skill-pin-${s.slug}` }),
+          btn('Rollback', () => act(`adv:skill:rollback:${enc(s.slug)}`), { k: `adv-skill-rb-${s.slug}` }))), 'Koi skill installed nahi hai.')),
+        group('Install approval queue', 'Nayi skill tabhi lagegi jab tum haan kaho.', a.installQueue.length,
+          listOr(a.installQueue.map((s) => item(s.name ?? s.slug, (s.permissions ?? []).join(', ') || null,
+            btn('Approve', () => act(`adv:skill:approve:${enc(s.slug)}`), { k: `adv-skill-ok-${s.slug}` }),
+            link('Mana karo', () => act(`adv:skill:reject:${enc(s.slug)}`), { k: `adv-skill-no-${s.slug}`, danger: true }))), 'Queue khali hai.'))],
+      phone: () => [group(ADV_TABS[8][1], 'Phone se task bhejo, PC wala Roamie kare. Default band hai, token tumhara hoga.', null,
+        toggle('Telegram', a.phone.telegram ? 'On — bot token PC par set karna hoga.' : 'Band hai.', a.phone.telegram, () => act('adv:phone:telegram'), 'adv-tg'),
+        toggle('WhatsApp', a.phone.whatsapp ? 'On — setup PC par hoga.' : 'Band hai.', a.phone.whatsapp, () => act('adv:phone:whatsapp'), 'adv-wa'),
+        el('div', { className: 'setting' }, el('span', {}, 'Pairing code', el('small', { textContent: a.phone.pairingCode ? `${a.phone.pairingCode} · 10 minute valid` : 'Abhi koi code nahi.' })),
+          btn(L.pair, () => act('adv:phone:pair'), { k: 'adv-pair' })))],
+      presets: () => [group(ADV_TABS[9][1], 'Routine presets — sab default band, tum on karo tabhi chalenge.', null,
+        (a.presetsMeta.length ? a.presetsMeta : Object.keys(a.presets).map((id) => ({ id, title: id, hint: '' }))).map((p) =>
+          toggle(p.title, p.hint || null, !!a.presets[p.id], () => act(`adv:preset:toggle:${p.id}`), `adv-preset-${p.id}`)),
+        toggle(L.voiceDl, '670 MB voice model sirf tab download ho jab tum kaho.', a.backup.voiceModelDownload, () => act('adv:backup:voicemodel'), 'adv-voicedl'),
+        el('div', { className: 'setting' }, el('span', {}, 'Lite budget', el('small', { textContent: `Aaj ${tokens(a.usageToday.tokens)} / ${tokens(a.router.dailyTokens)} tokens use hue.` })),
+          el('span', { className: 'adv-inline' },
+            btn(L.export, () => act('adv:settings:export'), { k: 'adv-export' }),
+            btn(L.import, () => act('adv:settings:import'), { k: 'adv-import' }))),
+        el('p', { className: 'sub', textContent: 'Export me secrets (keys/passphrase) kabhi nahi jate.' }))],
+    };
+    return [
+      tabRow('Advanced', 'adv-panel', ADV_TABS, on, (id) => { ui.tabs.advanced = id; }),
+      tabPanel('adv-panel', on, ...(pages[on] ?? pages.lang)()),
+    ];
+  }
+
   // ---------------------------------------------------------------- render
-  const PANES = { home, memory, abilities: abilitiesPage, model: modelPage, appearance: appearancePage, speaking: speakingPage, listening: listeningPage, shortcuts: shortcutsPage, general: generalPage, about: aboutPage, whatsnew: whatsNewPage };
+  const PANES = { home, memory, abilities: abilitiesPage, model: modelPage, appearance: appearancePage, speaking: speakingPage, listening: listeningPage, shortcuts: shortcutsPage, general: generalPage, advanced: advancedPage, about: aboutPage, whatsnew: whatsNewPage };
   // focusKey: what to focus after (a data-k, or an element id); otherwise whatever had focus keeps it.
   function render(focusKey, animate = false) {
     if (!state) return;
@@ -1553,6 +1703,28 @@
       sound: true, notch: q.has('notch') || q.has('capsule') ? 'drop' : null, notchReal: q.has('notch'), actions: false, skipAllow: false, login: { on: true },
       update: { available: new URLSearchParams(location.search).has('update') && new URLSearchParams(location.search).get('update') !== 'failed' ? '0.9.1' : null, installing: false, checking: false, result: null },
       intro: false,
+      adv: {
+        lang: q.get('lang') ?? 'hinglish', wakePhrase: 'Suno Roamie',
+        piper: { on: true, modelPath: 'C:\\piper\\hi.onnx', fallback: 'text' }, piperStatus: 'path-set',
+        router: { order: ['gemini', 'groq', 'openrouter', 'ollama'], enabled: { gemini: true, groq: true, openrouter: false, ollama: true }, dailyTokens: 200000, dailyRequests: 200, hardStop: true, offlineLite: true },
+        approval: { levels: { low: 'auto', medium: 'ask', high: 'ask', critical: 'block' }, dryRun: true, blocklist: ['SBI YONO', 'Paytm', '1Password'], screenProtect: true },
+        memory: { encrypt: false }, grounding: { click: 0.75, ask: 0.45 },
+        character: { preset: 'chotu-comet', name: 'Chotu Comet', primary: '#FF8A3D', accent: '#2EC4B6', expressions: ['happy', 'thinking', 'alert', 'sleepy'], idleLines: ['Kuch kaam hai to bolo, main yahin hoon.'] },
+        phone: { telegram: false, whatsapp: false, pairingCode: '482913' },
+        presets: { 'youtube-upload-checklist': true, 'job-hunt-followup': false, 'paper-trading-journal': false, 'mca-study-deadlines': true },
+        presetsMeta: [
+          { id: 'youtube-upload-checklist', title: 'YouTube upload checklist', hint: 'Roz shaam 6 baje, ya har upload se pehle' },
+          { id: 'job-hunt-followup', title: 'Job hunt follow-up', hint: 'Mon-Fri subah 10 baje' },
+          { id: 'paper-trading-journal', title: 'Paper trading journal (paper only)', hint: 'Mon-Fri 3:45 PM' },
+          { id: 'mca-study-deadlines', title: 'MCA study & deadlines', hint: 'Roz subah 8 baje' }],
+        backup: { voiceModelDownload: false },
+        usageToday: { tokens: 31240, requests: 14 },
+        audit: [{ text: 'file-edit notes.md — approved', at: at - 36e5 }, { text: 'click SBI YONO — blocked', at: at - 72e5 }],
+        undo: [{ id: 'u1', label: 'notes.md edit', at: at - 36e5 }],
+        tasks: [{ id: 't1', title: 'Tech news summary', state: 'running', scope: 'research only' }, { id: 't2', title: 'Downloads tidy', state: 'waiting-approval', scope: 'files: Downloads' }, { id: 't3', title: 'Invoice draft', state: 'done', scope: 'files: Documents' }],
+        skillSafety: [{ slug: 'export-figma-frames', name: 'Export Figma frames', version: '1.2.0', pinned: true, permissions: ['files', 'network'] }],
+        installQueue: [{ slug: 'new-skill', name: 'New skill (GitHub)', permissions: ['commands', 'network'] }],
+      },
     };
     if (q.has('busy')) Object.assign(s, { busy: true, status: { state: 'busy', text: 'Reading notes.md' } });
     if (q.has('signedout')) {
@@ -1588,7 +1760,7 @@
     // ?v=0.1.36&from=0.1.35: What's new as it looks just after updating from one version to the other.
     if (q.get('v')) s.version = q.get('v');
     if (q.get('from')) s.whatsNewFrom = q.get('from');
-    if (q.get('tab')) setTimeout(() => { if (q.get('mtab')) ui.mtab = q.get('mtab'); if (q.get('atab')) ui.tabs.abilities = q.get('atab'); show(q.get('tab')); }, 0);
+    if (q.get('tab')) setTimeout(() => { if (q.get('mtab')) ui.mtab = q.get('mtab'); if (q.get('atab')) ui.tabs.abilities = q.get('atab'); if (q.get('advtab')) ui.tabs.advanced = q.get('advtab'); show(q.get('tab')); }, 0);
     setTimeout(() => window.__panel({ kind: 'state', state: s }), 0);
     return async (cmd, args) => {
       if (cmd !== 'sidecar_send') return null;
@@ -1648,6 +1820,26 @@
       if (gone) { const v = id.match(gone[0])[1]; s[gone[1]] = s[gone[1]].filter((x) => !gone[2](x, v)); setTimeout(() => window.__panel({ kind: 'state', state: s }), Number(q.get('lag') ?? 120)); }
       if (id.startsWith('mcp:trust:')) { const [, , name, mode] = id.split(':'); s.connections = s.connections.map((x) => (x.name === name ? { ...x, trust: mode } : x)); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id === 'mcp:trustall') { s.trustAll = !s.trustAll; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id.startsWith('adv:')) {
+        const a = s.adv, [, area, verb, ...rest] = id.split(':'), arg = decodeURIComponent(rest.join(':'));
+        if (area === 'lang') a.lang = arg;
+        else if (id === 'adv:piper:toggle') a.piper.on = !a.piper.on;
+        else if (area === 'router' && verb === 'toggle') a.router.enabled[arg] = !a.router.enabled[arg];
+        else if (id === 'adv:router:hardstop') a.router.hardStop = !a.router.hardStop;
+        else if (id === 'adv:router:offline') a.router.offlineLite = !a.router.offlineLite;
+        else if (id === 'adv:approval:dryrun') a.approval.dryRun = !a.approval.dryRun;
+        else if (id === 'adv:approval:protect') a.approval.screenProtect = !a.approval.screenProtect;
+        else if (area === 'approval' && verb === 'level') { const [r, m] = arg.split('='); a.approval.levels[r] = m; }
+        else if (id === 'adv:memory:encrypt') a.memory.encrypt = !a.memory.encrypt;
+        else if (area === 'grounding') a.grounding[verb] = Number(arg);
+        else if (area === 'phone' && verb !== 'pair') a.phone[verb] = !a.phone[verb];
+        else if (id === 'adv:phone:pair') a.phone.pairingCode = String(Math.floor(100000 + Math.random() * 900000));
+        else if (area === 'preset') a.presets[arg] = !a.presets[arg];
+        else if (id === 'adv:backup:voicemodel') a.backup.voiceModelDownload = !a.backup.voiceModelDownload;
+        else if (area === 'character' && verb === 'preset') a.character.preset = arg;
+        else if (area === 'piper' && verb === 'fallback') a.piper.fallback = arg;
+        setTimeout(() => window.__panel({ kind: 'state', state: s }), 60);
+      }
       if (id.startsWith('look:')) { s.look = id.slice(5); s.name = s.looks.find(([v]) => v === s.look)?.[1] ?? s.name; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       return null;
     };
